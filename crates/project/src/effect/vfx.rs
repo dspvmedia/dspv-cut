@@ -248,6 +248,18 @@ fn immersive() -> Vec<EffectDef> {
         ),
         vr("vr_rotate_sphere", "VR Rotate Sphere", vec![ang("tilt", "Tilt (X Axis)", 0.0), ang("pan", "Pan (Y Axis)", 0.0), ang("roll", "Roll (Z Axis)", 0.0)]),
         vr("vr_sharpen", "VR Sharpen", vec![fs("amount", "Sharpen Amount", 0.0, (0.0, 500.0), (0.0, 100.0), "", 0)]),
+        // DSPV addition. Not a `vr_` id: those are routed to the CPU-only immersive code, and this effect gets its own CPU and GPU versions.
+        video(
+            "reframe_360",
+            "360 Reframe",
+            IMMERSIVE,
+            vec![
+                ang("pan", "Pan", 0.0),
+                ang("tilt", "Tilt", 0.0),
+                ang("roll", "Roll", 0.0),
+                fs("fov", "Field of View", 90.0, (30.0, 150.0), (30.0, 150.0), "°", 1),
+            ],
+        ),
     ]
 }
 
@@ -1282,7 +1294,7 @@ mod tests {
     ];
 
     /// Effects DSPV Cut adds to a Premiere folder (not part of the catalogue count above).
-    const DSPV_ADDITIONS: &[(&str, &str)] = &[("Color Correction", "Scene Grade")];
+    const DSPV_ADDITIONS: &[(&str, &str)] = &[("Color Correction", "Scene Grade"), ("Immersive Video", "360 Reframe")];
 
     const LEGACY_NAMES: &[&str] = &[
         "Alpha Glow",
@@ -1301,6 +1313,29 @@ mod tests {
         "Replicate",
         "Twirl (Legacy)",
     ];
+
+    #[test]
+    fn reframe_360_is_declared() {
+        let d = find_effect("reframe_360").expect("reframe_360 is declared");
+        assert_eq!(d.name, "360 Reframe");
+        assert_eq!(d.kind, EffectKind::Video);
+        assert_eq!(d.category, &["Video Effects", "Immersive Video"]);
+        assert!(!d.id.starts_with("vr_"));
+        assert_eq!(d.params.iter().map(|p| p.id).collect::<Vec<_>>(), ["pan", "tilt", "roll", "fov"]);
+        for p in &d.params[..3] {
+            assert!(matches!(p.kind, ParamKind::Angle), "{} is an unclamped angle", p.id);
+            assert_eq!(p.default.as_f64(), Some(0.0));
+        }
+        let fov = &d.params[3];
+        assert_eq!(fov.label, "Field of View");
+        assert_eq!(fov.default.as_f64(), Some(90.0));
+        match fov.kind {
+            ParamKind::Float { min, max, soft_min, soft_max, decimals, .. } => {
+                assert_eq!((min, max, soft_min, soft_max, decimals), (30.0, 150.0, 30.0, 150.0, 1))
+            }
+            _ => panic!("fov is a ranged number"),
+        }
+    }
 
     #[test]
     fn premiere_26_video_effects_catalogue() {
