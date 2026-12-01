@@ -1443,6 +1443,23 @@ fn rename_takes_several_clips() {
 /// A sequence of `seq` pixels holding one 4 s clip of a generated picture of `src` pixels (no media
 /// is decoded unless a test inserts a source). Returns the session, the clip and its item.
 fn reframe_session(seq: (u32, u32), src: (u32, u32)) -> (Session, ClipId, ItemId) {
+    let rate = filmcraft_time::FrameRate::FPS_24;
+    let mut p = filmcraft_project::Project::new("reframe");
+    let item = reframe_item(&mut p, src);
+    let settings = filmcraft_project::SequenceSettings { width: seq.0, height: seq.1, frame_rate: rate, ..Default::default() };
+    let sid = p.new_sequence("s", settings, 1, 0, None);
+    let ti =
+        p.make_track_item(item, filmcraft_project::TrackKind::Video, Tick::ZERO, filmcraft_time::TimeRange::new(Tick::ZERO, rate.tick_of(96)), rate).unwrap();
+    let clip = ti.id;
+    p.sequence_mut(sid).unwrap().video_tracks[0].items.push(ti);
+    let mut s = Session { project: std::sync::Arc::new(p), ..Default::default() };
+    s.state.active_sequence = Some(sid);
+    s.state.selection = vec![clip];
+    (s, clip, item)
+}
+
+/// A generated 4 s picture of `src` pixels as a project item.
+fn reframe_item(p: &mut filmcraft_project::Project, src: (u32, u32)) -> ItemId {
     use filmcraft_media::MediaSource;
     let rate = filmcraft_time::FrameRate::FPS_24;
     let g = filmcraft_media::generators::GeneratorSource::new(
@@ -1452,8 +1469,7 @@ fn reframe_session(seq: (u32, u32), src: (u32, u32)) -> (Session, ClipId, ItemId
         rate,
         rate.tick_of(96),
     );
-    let mut p = filmcraft_project::Project::new("reframe");
-    let item = p.add_item(
+    p.add_item(
         "x5",
         Label::Iris,
         ItemKind::Media(Box::new(filmcraft_project::MediaClip {
@@ -1468,17 +1484,22 @@ fn reframe_session(seq: (u32, u32), src: (u32, u32)) -> (Session, ClipId, ItemId
             identity: None,
         })),
         None,
-    );
-    let settings = filmcraft_project::SequenceSettings { width: seq.0, height: seq.1, frame_rate: rate, ..Default::default() };
-    let sid = p.new_sequence("s", settings, 1, 0, None);
-    let ti =
-        p.make_track_item(item, filmcraft_project::TrackKind::Video, Tick::ZERO, filmcraft_time::TimeRange::new(Tick::ZERO, rate.tick_of(96)), rate).unwrap();
-    let clip = ti.id;
+    )
+}
+
+/// Adds a second clip of `src` pixels after the first on the video track and selects both.
+fn add_reframe_clip(s: &mut Session, src: (u32, u32)) -> ClipId {
+    let rate = filmcraft_time::FrameRate::FPS_24;
+    let sid = s.state.active_sequence.unwrap();
+    let p = Arc::make_mut(&mut s.project);
+    let item = reframe_item(p, src);
+    let ti = p
+        .make_track_item(item, filmcraft_project::TrackKind::Video, rate.tick_of(96), filmcraft_time::TimeRange::new(Tick::ZERO, rate.tick_of(96)), rate)
+        .unwrap();
+    let id = ti.id;
     p.sequence_mut(sid).unwrap().video_tracks[0].items.push(ti);
-    let mut s = Session { project: std::sync::Arc::new(p), ..Default::default() };
-    s.state.active_sequence = Some(sid);
-    s.state.selection = vec![clip];
-    (s, clip, item)
+    s.state.selection.push(id);
+    id
 }
 
 fn motion_scale(s: &Session, c: ClipId) -> f64 {
@@ -1561,6 +1582,39 @@ fn an_existing_but_disabled_reframe_is_switched_on_and_keeps_its_values() {
     assert!(e.enabled, "running the command again switches the effect back on");
     assert_eq!(reframe_effects(&s, c), 1, "still one instance");
     assert_eq!(e.f64_at("pan", Tick::ZERO), 40.0, "its values are untouched");
+}
+
+#[test]
+fn reframe_360_skips_clips_that_are_not_360_and_lists_them() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    let flat = add_reframe_clip(&mut s, (1920, 1080));
+    let flat_before = serde_json::to_string(&clip(&s, flat.0)).unwrap();
+    let undo = s.history.undo.len();
+    let r = s.execute("clip.reframe360", json!({})).unwrap();
+    assert_eq!(s.history.undo.len(), undo + 1);
+    assert_eq!(r["clips"].as_array().unwrap().len(), 1);
+    assert_eq!(r["clips"][0]["clip"], json!(c.0));
+    assert_eq!(r["skipped"], json!([flat.0]));
+    assert_eq!(reframe_effects(&s, c), 1);
+    assert_eq!(reframe_effects(&s, flat), 0, "no effect on the flat clip");
+    assert_eq!(serde_json::to_string(&clip(&s, flat.0)).unwrap(), flat_before, "the flat clip is untouched, Motion included");
+    // with nothing skipped the list is there and empty
+    s.state.selection = vec![c];
+    assert_eq!(s.execute("clip.reframe360", json!({})).unwrap()["skipped"], json!([]));
+}
+
+#[test]
+fn reframe_360_on_only_flat_clips_is_an_error_that_changes_nothing() {
+    let (mut s, flat, _) = reframe_session(TALL, (1920, 1080));
+    let other = add_reframe_clip(&mut s, (1000, 1000));
+    let before = s.project.to_json();
+    let undo = s.history.undo.len();
+    for sel in [json!({}), json!({"clips": [flat.0]}), json!({"clips": [flat.0, other.0]})] {
+        let e = s.execute("clip.reframe360", sel).unwrap_err().to_string();
+        assert!(e.contains("twice as wide as it is tall"), "{e}");
+        assert_eq!(s.project.to_json(), before);
+        assert_eq!(s.history.undo.len(), undo);
+    }
 }
 
 #[test]

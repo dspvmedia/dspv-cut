@@ -245,7 +245,9 @@ pub(super) fn fit_fill(s: &mut Session, p: &Value, fill: bool) -> Result<Value> 
 ///
 /// The Motion scale is `fill_scale` of the sequence and the clip's full-size picture (the media's own
 /// pixels, never a proxy's), so the window's pixels land one to one and a reader is asked for the full
-/// picture at full quality. Running it again adds no second effect and fills again, which is how a
+/// picture at full quality. Clips whose picture is not 2:1, clips without Motion and clips with no
+/// known picture size are left untouched and listed under `skipped`; if every clip is skipped it is an
+/// error and nothing changes. Running it again adds no second effect and fills again, which is how a
 /// resized sequence is refitted.
 pub(super) fn reframe_360(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "clip.reframe360";
@@ -253,26 +255,32 @@ pub(super) fn reframe_360(s: &mut Session, p: &Value) -> Result<Value> {
     let clips = target_clips_p(s, p, CMD)?.unwrap_or_else(|| s.state.selection.clone());
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let frame = (q.settings.width, q.settings.height);
-    // (clip, full-size picture); audio clips and items without a picture are skipped
-    let targets: Vec<(ClipId, (u32, u32))> = clips
+    // the video clips among the targets (audio clips are not clips this command could skip), with
+    // their full-size picture if they have one
+    let video: Vec<(ClipId, Option<(u32, u32)>)> = clips
         .iter()
         .filter(|c| q.video_tracks.iter().any(|t| t.item(**c).is_some()))
         .filter_map(|c| {
             let (_, i) = q.find_item(*c)?;
-            Some((*c, filmcraft_render::source_size(&s.project, i.item)?))
+            Some((*c, filmcraft_render::source_size(&s.project, i.item)))
         })
         .collect();
-    if targets.is_empty() {
+    if video.is_empty() {
         return Err(bad(CMD, "select a video clip"));
     }
+    // only a 360 picture (twice as wide as tall) with a Motion effect can be reframed and filled
+    let (targets, skipped): (Vec<_>, Vec<_>) = video
+        .into_iter()
+        .partition(|(c, src)| src.is_some_and(|(w, h)| reframe360::is_equirect(w, h)) && q.find_item(*c).is_some_and(|(_, i)| i.effect("motion").is_some()));
+    let targets: Vec<(ClipId, (u32, u32))> = targets.into_iter().filter_map(|(c, src)| Some((c, src?))).collect();
+    if targets.is_empty() {
+        return Err(bad(CMD, "360 Reframe needs a 360 clip: a picture twice as wide as it is tall"));
+    }
+    let skipped: Vec<_> = skipped.into_iter().map(|(c, _)| c.0).collect();
     let out = s.edit_sequence("360 Reframe", |q, _, _| {
         let mut out = Vec::new();
         for (c, src) in &targets {
             let Some((_, it)) = q.find_item_mut(*c) else { continue };
-            // a clip without Motion cannot be filled: leave it as it is
-            if it.effect("motion").is_none() {
-                continue;
-            }
             let index = match it.effects.iter().position(|e| e.effect == reframe360::ID) {
                 Some(i) => {
                     // an instance the user switched off would leave the raw 2:1 picture filling the frame
@@ -289,10 +297,7 @@ pub(super) fn reframe_360(s: &mut Session, p: &Value) -> Result<Value> {
             set_motion_scale(it, *src, frame, pct);
             out.push(json!({"clip": c.0, "index": index, "scale": pct}));
         }
-        if out.is_empty() {
-            return Err(bad(CMD, "the clips have no Motion effect to fill the frame with"));
-        }
         Ok(out)
     })?;
-    Ok(json!({"clips": out}))
+    Ok(json!({"clips": out, "skipped": skipped}))
 }

@@ -112,6 +112,13 @@ pub fn fill_scale(seq: (u32, u32), layer_full: (u32, u32)) -> f64 {
     axis(seq.0, layer_full.0).max(axis(seq.1, layer_full.1))
 }
 
+/// Whether a `w` x `h` picture counts as a 360 (equirectangular) picture: twice as wide as it is
+/// tall, within one per cent. [`eval`] and the `clip.reframe360` command both ask this, so they can
+/// never disagree about which clips the effect works on.
+pub fn is_equirect(w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && (f64::from(w) / f64::from(h) / 2.0 - 1.0).abs() <= SQUARE_TOLERANCE
+}
+
 /// Evaluate the effect for a `w` x `h` working picture. Nothing in it is trusted: a project file
 /// can hold any number.
 pub fn eval(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Reframe360 {
@@ -119,8 +126,7 @@ pub fn eval(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Reframe360 {
     if w == 0 || h == 0 || w > u32::MAX as usize || h > u32::MAX as usize {
         return off;
     }
-    // a 360 picture is 2:1
-    if (w as f64 / h as f64 / 2.0 - 1.0).abs() > SQUARE_TOLERANCE {
+    if !is_equirect(w as u32, h as u32) {
         return off;
     }
     let (pan, tilt, roll, fov) = (e.f64_at("pan", cx.t), e.f64_at("tilt", cx.t), e.f64_at("roll", cx.t), e.f64_at("fov", cx.t));

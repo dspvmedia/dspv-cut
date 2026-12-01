@@ -476,3 +476,13 @@ fn hostile_sizes_and_scales_never_panic_or_give_non_finite_pixels() {
     assert!(small.px.iter().all(|v| v.is_finite()));
     apply(&mut Image::new(0, 0), &p);
 }
+
+#[test]
+fn is_equirect_accepts_two_to_one_within_one_per_cent() {
+    assert!(is_equirect(5760, 2880));
+    assert!(is_equirect(480, 240));
+    assert!(is_equirect(5800, 2880), "0.7 per cent off still counts");
+    assert!(!is_equirect(5900, 2880), "2.4 per cent off does not");
+    assert!(!is_equirect(1920, 1080));
+    assert!(!is_equirect(0, 0) && !is_equirect(10, 0) && !is_equirect(0, 10));
+}
