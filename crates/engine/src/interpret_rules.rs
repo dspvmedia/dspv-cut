@@ -42,6 +42,10 @@ const MAX_COMPANION_DIRS: usize = 16;
 /// Most directory entries looked at per companion lookup (a folder of a million files must not
 /// stall an import).
 const MAX_LISTED: usize = 200_000;
+/// Most `stemReplace` pairs one proxy link may have.
+const MAX_STEM_PAIRS: usize = 8;
+/// Longest text (characters) in a `stemReplace` pair.
+const MAX_STEM_TEXT: usize = 64;
 /// Longest accepted rule file.
 const MAX_RULE_FILE: usize = 1 << 20;
 /// Deepest box path a tag may name.
@@ -70,6 +74,12 @@ pub struct Companion {
 pub struct ProxyLink {
     pub extension: String,
     pub dirs: Vec<String>,
+    /// DSPV: `[from, to]` pairs applied in order to the clip's file name (without extension) before the proxy is looked up, each
+    /// as a plain replacement of the first occurrence. For a camera whose proxy is named differently from its clip
+    /// (`VID_x_00_013.insv` and `LRV_x_01_013.lrv`: `[["VID_","LRV_"],["_00_","_01_"]]`). Empty: the proxy has the clip's own name.
+    /// At most [`MAX_STEM_PAIRS`] pairs of at most [`MAX_STEM_TEXT`] characters per text; not written when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stem_replace: Vec<[String; 2]>,
 }
 
 /// Text the file carries in one box of an ISO base media / QuickTime file (MP4, MOV): `path` names the box by its four-character
@@ -305,6 +315,18 @@ fn tidy_path(p: &str) -> String {
     out.join("/")
 }
 
+/// DSPV: `stem` with each `[from, to]` pair applied in order, first occurrence only. An empty `from` changes nothing; pairs past
+/// [`MAX_STEM_PAIRS`] are ignored (validation rejects them before they get here).
+fn replaced_stem(stem: &str, pairs: &[[String; 2]]) -> String {
+    let mut out = stem.to_string();
+    for [from, to] in pairs.iter().take(MAX_STEM_PAIRS) {
+        if !from.is_empty() {
+            out = out.replacen(from.as_str(), to, 1);
+        }
+    }
+    out
+}
+
 /// The proxy file of the clip at `path` from the first matching rule that has a [`ProxyLink`] and finds its file. The result is a
 /// path; whether the proxy fits the clip is for the caller to check. Tags are not read here (see [`proxy_for_file`]).
 pub fn proxy_for(rules: &[InterpretRule], path: &str, list: &dyn Fn(&str) -> Option<Vec<String>>) -> Option<String> {
@@ -324,13 +346,16 @@ pub fn proxy_for_file(rules: &[InterpretRule], path: &str, list: &dyn Fn(&str) -
         if link_ext.is_empty() || !rule_matches(rule, ext, stem, media_dir, list, read) {
             continue;
         }
+        // DSPV: the proxy may be named differently from its clip
+        let proxy_stem = replaced_stem(stem, &link.stem_replace);
         let default_dirs = [String::new()];
         let dirs: &[String] = if link.dirs.is_empty() { &default_dirs } else { &link.dirs };
         for d in dirs.iter().take(MAX_COMPANION_DIRS) {
             let dir = resolve_dir(media_dir, d);
             let Some(names) = list(&dir) else { continue };
             // never the clip itself (a proxy with the clip's own extension in the clip's own folder)
-            if let Some(name) = find_named(&names, stem, link_ext).filter(|n| !(tidy_path(&dir) == tidy_path(media_dir) && n.eq_ignore_ascii_case(file))) {
+            if let Some(name) = find_named(&names, &proxy_stem, link_ext).filter(|n| !(tidy_path(&dir) == tidy_path(media_dir) && n.eq_ignore_ascii_case(file)))
+            {
                 return Some(tidy_path(&if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") }));
             }
         }
@@ -404,6 +429,13 @@ pub fn validate(mut rules: Vec<InterpretRule>) -> std::result::Result<Vec<Interp
             }
             if l.dirs.len() > MAX_COMPANION_DIRS {
                 return Err(at(&format!("at most {MAX_COMPANION_DIRS} proxy folders")));
+            }
+            // DSPV
+            if l.stem_replace.len() > MAX_STEM_PAIRS {
+                return Err(at(&format!("at most {MAX_STEM_PAIRS} proxy name replacements")));
+            }
+            if l.stem_replace.iter().flatten().any(|t| t.chars().count() > MAX_STEM_TEXT) {
+                return Err(at(&format!("a proxy name replacement is at most {MAX_STEM_TEXT} characters per text")));
             }
         }
         if let Some(t) = r.tag.as_mut() {
@@ -651,7 +683,7 @@ mod tests {
         validate(vec![InterpretRule {
             name: "N-RAW".into(),
             extensions: vec!["NEV".into()],
-            proxy: Some(ProxyLink { extension: ".MP4".into(), dirs: vec!["".into(), "Proxy".into(), "../Proxy".into()] }),
+            proxy: Some(ProxyLink { extension: ".MP4".into(), dirs: vec!["".into(), "Proxy".into(), "../Proxy".into()], ..Default::default() }),
             color_space: "nlog-bt2020".into(),
             ..Default::default()
         }])
@@ -696,7 +728,7 @@ mod tests {
     fn a_clip_is_never_its_own_proxy() {
         let same = validate(vec![InterpretRule {
             extensions: vec!["mp4".into()],
-            proxy: Some(ProxyLink { extension: "mp4".into(), dirs: vec!["".into()] }),
+            proxy: Some(ProxyLink { extension: "mp4".into(), dirs: vec!["".into()], ..Default::default() }),
             color_space: "rec709".into(),
             ..Default::default()
         }])
@@ -732,11 +764,66 @@ mod tests {
         assert!(validate(vec![none]).unwrap_err().contains("proxy needs an extension"));
         let many = InterpretRule {
             extensions: vec!["nev".into()],
-            proxy: Some(ProxyLink { extension: "mp4".into(), dirs: vec![String::new(); MAX_COMPANION_DIRS + 1] }),
+            proxy: Some(ProxyLink { extension: "mp4".into(), dirs: vec![String::new(); MAX_COMPANION_DIRS + 1], ..Default::default() }),
             color_space: "rec709".into(),
             ..Default::default()
         };
         assert!(validate(vec![many]).is_err());
+    }
+
+    /// DSPV: the camera names the full file `VID_..._00_013.insv` and its proxy `LRV_..._01_013.lrv`.
+    fn insta_rules(pairs: &[[&str; 2]]) -> Vec<InterpretRule> {
+        vec![InterpretRule {
+            name: "Insta360".into(),
+            extensions: vec!["insv".into()],
+            proxy: Some(ProxyLink {
+                extension: "lrv".into(),
+                stem_replace: pairs.iter().map(|[a, b]| [a.to_string(), b.to_string()]).collect(),
+                ..Default::default()
+            }),
+            color_space: "rec709".into(),
+            ..Default::default()
+        }]
+    }
+
+    #[test]
+    fn stem_replace_finds_a_proxy_with_a_different_name() {
+        let r = insta_rules(&[["VID_", "LRV_"], ["_00_", "_01_"]]);
+        let d = disk(&[("/card", &["VID_x_00_013.insv", "LRV_x_01_013.lrv", "LRV_x_00_013.lrv"])]);
+        assert_eq!(proxy_for(&r, "/card/VID_x_00_013.insv", &d).as_deref(), Some("/card/LRV_x_01_013.lrv"));
+        // a clip whose renamed stem has no file finds nothing
+        assert_eq!(proxy_for(&r, "/card/VID_y_00_013.insv", &d), None);
+        // only the first occurrence is replaced, in order
+        let twice = insta_rules(&[["_0", "_9"]]);
+        let d2 = disk(&[("/c", &["a_90_0.lrv", "a_00_9.lrv", "a_90_9.lrv"])]);
+        assert_eq!(proxy_for(&twice, "/c/a_00_0.insv", &d2).as_deref(), Some("/c/a_90_0.lrv"));
+    }
+
+    #[test]
+    fn a_proxy_link_without_stem_replace_behaves_as_before_and_round_trips() {
+        let r = insta_rules(&[]);
+        let d = disk(&[("/card", &["VID_x_00_013.lrv", "LRV_x_01_013.lrv"])]);
+        assert_eq!(proxy_for(&r, "/card/VID_x_00_013.insv", &d).as_deref(), Some("/card/VID_x_00_013.lrv"));
+        let json = serde_json::to_string(&r[0].proxy).unwrap();
+        assert!(!json.contains("stemReplace"), "{json}");
+        let old: ProxyLink = serde_json::from_str(r#"{"extension":"mp4","dirs":["Proxy"]}"#).unwrap();
+        assert_eq!(old, ProxyLink { extension: "mp4".into(), dirs: vec!["Proxy".into()], ..Default::default() });
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"extension":"mp4","dirs":["Proxy"]}"#);
+        let set = ProxyLink { extension: "lrv".into(), stem_replace: vec![["VID_".into(), "LRV_".into()]], ..Default::default() };
+        let back: ProxyLink = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+        assert_eq!(back, set);
+        assert!(serde_json::to_string(&set).unwrap().contains(r#""stemReplace":[["VID_","LRV_"]]"#));
+    }
+
+    #[test]
+    fn validation_rejects_too_many_or_too_long_stem_replacements() {
+        let pairs = |n: usize| -> Vec<[&'static str; 2]> { vec![["a", "b"]; n] };
+        assert!(validate(insta_rules(&pairs(MAX_STEM_PAIRS))).is_ok());
+        assert!(validate(insta_rules(&pairs(MAX_STEM_PAIRS + 1))).unwrap_err().contains("at most 8"));
+        let long = "x".repeat(MAX_STEM_TEXT + 1);
+        assert!(validate(insta_rules(&[["VID_", long.as_str()]])).is_err());
+        let ok = "x".repeat(MAX_STEM_TEXT);
+        assert!(validate(insta_rules(&[[ok.as_str(), "y"]])).is_ok());
     }
 
     #[test]
@@ -876,7 +963,7 @@ mod tests {
         let log = camera_file("N-LOG");
         let rules = validate(vec![InterpretRule {
             tag: Some(FileTag { path: "moov/udta/NCDT".into(), contains: "N-LOG".into() }),
-            proxy: Some(ProxyLink { extension: "mp4".into(), dirs: vec!["Proxy".into()] }),
+            proxy: Some(ProxyLink { extension: "mp4".into(), dirs: vec!["Proxy".into()], ..Default::default() }),
             color_space: "nlog-bt2020".into(),
             ..Default::default()
         }])

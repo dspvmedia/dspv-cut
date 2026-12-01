@@ -237,6 +237,9 @@ pub const VIDEO_EXTENSIONS: &[&str] = &[
     // Nikon N-RAW: an ISO container whose picture a registered reader opener decodes; listing it here makes import stream it
     // through the openers instead of reading the whole (multi-gigabyte) file and opening it as plain bytes
     "nev",
+    // DSPV: Insta360 `.insv` (the camera's full file) and `.lrv` (its low-resolution proxy). Both are ISO containers a registered
+    // opener reads; listing them here makes import stream them like `nev` instead of reading the whole file into memory
+    "insv", "lrv",
 ];
 
 pub fn is_importable(path: &Path) -> bool {
@@ -320,6 +323,14 @@ mod importable_tests {
             assert!(is_importable(Path::new(name)), "{name}");
         }
         assert!(!is_importable(Path::new("notes.txt")));
+    }
+
+    /// DSPV: Insta360 `.insv` and `.lrv` files are importable in any case.
+    #[test]
+    fn insta360_extensions_are_importable() {
+        for name in ["VID_20261130_092632_00_013.insv", "LRV_20261130_092632_01_013.lrv", "X.INSV", "x.Lrv"] {
+            assert!(is_importable(Path::new(name)), "{name}");
+        }
     }
 
     /// `file.import` streams a file through the reader openers only when its extension is importable; a Nikon N-RAW (`.NEV`)
