@@ -64,6 +64,7 @@ pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
         ("Scale to Frame Size", "clip.scaleToFrameSize"),
         ("Fit to frame", "clip.fitToFrame"),
         ("Fill frame", "clip.fillFrame"),
+        ("360 Reframe", "clip.reframe360"),
     ],
     &[("Reveal in Project", "clip.revealInProject"), ("Join Through Edits", "sequence.joinThroughEdits")],
 ];

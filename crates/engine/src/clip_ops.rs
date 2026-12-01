@@ -2,7 +2,7 @@
 //! Group, Paste / Remove Attributes, Select All Matching, Remove Unused, Consolidate Duplicates,
 //! Sequence From Clip, Bin From Selection, Offline File, Close Project, Save All, Make / Edit
 //! Subclip, Modify ▸ Audio Channels / Timecode, Video Options (Frame Hold Options, Add Frame Hold,
-//! Insert Frame Hold Segment, Field Options, Time Interpolation, Fit / Fill frame), Audio Options
+//! Insert Frame Hold Segment, Field Options, Time Interpolation, Fit / Fill frame, 360 Reframe), Audio Options
 //! (Breakout to Mono, Extract Audio) and Replace With Clip.
 //!
 //! Every command mutates through `Session::edit` / `edit_sequence`, so it is one undo step.
@@ -19,8 +19,8 @@ use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange, parse_timecod
 use serde_json::{Value, json};
 
 use crate::commands::{
-    CommandSpec, always, bad, bool_p, clips_p, f64_p, has_project_selection, has_selection, has_seq, item_p, place_item, source_range, str_p, time_p, u64_p,
-    with_links,
+    CommandSpec, always, bad, bool_p, clips_p, f64_p, has_project_selection, has_selection, has_seq, item_p, place_item, source_range, str_p, target_clips_p,
+    time_p, u64_p, with_links,
 };
 use crate::{EngineError, Result, Session};
 
@@ -78,7 +78,7 @@ use replace::{Replace, replace_with};
 pub use subclip::subclip_defaults;
 use subclip::{audio_channels, edit_subclip, make_subclip, modify_timecode};
 pub(crate) use video_options::add_frame_hold;
-use video_options::{field_options, fit_fill, frame_hold_options, insert_frame_hold_segment, set_interpolation};
+use video_options::{field_options, fit_fill, frame_hold_options, insert_frame_hold_segment, reframe_360, set_interpolation};
 
 /// The new commands.
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -249,6 +249,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         ),
         spec("clip.fitToFrame", "Fit to frame", &["Clip", "Video Options"], None, r#"{"clips":[id]?}"#, has_selection, |s, p| fit_fill(s, p, false)),
         spec("clip.fillFrame", "Fill frame", &["Clip", "Video Options"], None, r#"{"clips":[id]?}"#, has_selection, |s, p| fit_fill(s, p, true)),
+        spec("clip.reframe360", "360 Reframe", &["Clip", "Video Options"], None, r#"{"clips":[id]?}"#, has_selection, reframe_360),
         spec("clip.breakoutToMono", "Breakout to Mono", &["Clip", "Audio Options"], None, r#"{"items":[id]?}"#, has_audio_items, breakout_to_mono),
         spec("clip.extractAudio", "Extract Audio", &["Clip", "Audio Options"], None, r#"{"items":[id]?,"dir":str?}"#, has_extractable, extract_audio),
         spec("clip.replaceFromSource", "From Source Monitor", &["Clip", "Replace With Clip"], None, r#"{"clips":[id]?}"#, can_replace_from_source, |s, p| {
@@ -333,6 +334,7 @@ pub(crate) fn apply_layout(v: &mut Vec<CommandSpec>) {
                 "clip.scaleToFrameSize",
                 "clip.fitToFrame",
                 "clip.fillFrame",
+                "clip.reframe360",
                 "clip.audioGain",
                 "clip.breakoutToMono",
                 "clip.extractAudio",

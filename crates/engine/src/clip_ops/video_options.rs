@@ -1,8 +1,9 @@
 use super::common::{item_rate, media_root};
 use super::{
     BTreeMap, ClipId, EngineError, FieldOptions, FieldProcessing, FrameRate, ParamValue, Result, Session, TICKS_PER_SECOND, Tick, TimeInterpolation, TrackItem,
-    Value, bad, bool_p, clips_p, edit, f64_p, json, parse_timecode, str_p, time_p,
+    Value, bad, bool_p, clips_p, edit, f64_p, json, parse_timecode, str_p, target_clips_p, time_p,
 };
+use filmcraft_render::reframe360;
 
 // ---------------------------------------------------------------------------------------------
 // Clip: Video Options
@@ -177,6 +178,31 @@ pub(super) fn set_interpolation(s: &mut Session, p: &Value, m: TimeInterpolation
     Ok(json!({"mode": m.name(), "clips": clips.len()}))
 }
 
+/// Writes a clip's Motion for a fit or a fill: `scale_to_frame` off, uniform Scale `pct` percent, the
+/// picture centred in the sequence `frame` (Position at its centre, Anchor Point at the centre of the
+/// `src` storage picture), and no keyframes on those four. A clip without a Motion effect only loses
+/// `scale_to_frame`.
+fn set_motion_scale(it: &mut TrackItem, src: (u32, u32), frame: (u32, u32), pct: f64) {
+    it.scale_to_frame = false;
+    let Some(m) = it.effect_mut("motion") else { return };
+    for (k, v) in [
+        ("scale", ParamValue::Float(pct)),
+        ("uniform_scale", ParamValue::Bool(true)),
+        ("position", ParamValue::Vec2(filmcraft_geom::Vec2::new(f64::from(frame.0) / 2.0, f64::from(frame.1) / 2.0))),
+        ("anchor", ParamValue::Vec2(filmcraft_geom::Vec2::new(f64::from(src.0) / 2.0, f64::from(src.1) / 2.0))),
+    ] {
+        match m.param_mut(k) {
+            Some(prm) => {
+                prm.keyframes.clear();
+                prm.value = v;
+            }
+            None => {
+                m.params.insert(k.to_string(), filmcraft_project::Param::new(v));
+            }
+        }
+    }
+}
+
 /// Fit to frame (the whole clip visible) / Fill frame (the frame covered): sets Motion ▸ Scale
 /// and centres the clip.
 pub(super) fn fit_fill(s: &mut Session, p: &Value, fill: bool) -> Result<Value> {
@@ -196,31 +222,71 @@ pub(super) fn fit_fill(s: &mut Session, p: &Value, fill: bool) -> Result<Value> 
         return Err(bad(if fill { "clip.fillFrame" } else { "clip.fitToFrame" }, "select a video clip"));
     }
     let label = if fill { "Fill Frame" } else { "Fit to Frame" };
+    let frame = (q.settings.width, q.settings.height);
     let out = s.edit_sequence(label, |q, _, _| {
         let mut out = Vec::new();
         for (c, (w, h), (dw, dh)) in &sizes {
             let Some((_, it)) = q.find_item_mut(*c) else { continue };
             let (sx, sy) = (fw / dw.max(1.0), fh / dh.max(1.0));
             let pct = (if fill { sx.max(sy) } else { sx.min(sy) }) * 100.0;
-            it.scale_to_frame = false;
-            let Some(m) = it.effect_mut("motion") else { continue };
-            for (k, v) in [
-                ("scale", ParamValue::Float(pct)),
-                ("uniform_scale", ParamValue::Bool(true)),
-                ("position", ParamValue::Vec2(filmcraft_geom::Vec2::new(fw / 2.0, fh / 2.0))),
-                ("anchor", ParamValue::Vec2(filmcraft_geom::Vec2::new(*w as f64 / 2.0, *h as f64 / 2.0))),
-            ] {
-                match m.param_mut(k) {
-                    Some(prm) => {
-                        prm.keyframes.clear();
-                        prm.value = v;
-                    }
-                    None => {
-                        m.params.insert(k.to_string(), filmcraft_project::Param::new(v));
-                    }
-                }
+            set_motion_scale(it, (*w, *h), frame, pct);
+            if it.effect("motion").is_none() {
+                continue;
             }
             out.push(json!({"clip": c.0, "scale": pct}));
+        }
+        Ok(out)
+    })?;
+    Ok(json!({"clips": out}))
+}
+
+/// 360 Reframe: puts the `reframe_360` effect on each video clip (once) and fills the frame with its
+/// window, so the clip shows a flat view of the 360 picture at the sequence's own size. One undo step.
+///
+/// The Motion scale is `fill_scale` of the sequence and the clip's full-size picture (the media's own
+/// pixels, never a proxy's), so the window's pixels land one to one and a reader is asked for the full
+/// picture at full quality. Running it again adds no second effect and fills again, which is how a
+/// resized sequence is refitted.
+pub(super) fn reframe_360(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.reframe360";
+    // a `clips` that is not a list of ids of this sequence's clips is an error, never the selection
+    let clips = target_clips_p(s, p, CMD)?.unwrap_or_else(|| s.state.selection.clone());
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let frame = (q.settings.width, q.settings.height);
+    // (clip, full-size picture); audio clips and items without a picture are skipped
+    let targets: Vec<(ClipId, (u32, u32))> = clips
+        .iter()
+        .filter(|c| q.video_tracks.iter().any(|t| t.item(**c).is_some()))
+        .filter_map(|c| {
+            let (_, i) = q.find_item(*c)?;
+            Some((*c, filmcraft_render::source_size(&s.project, i.item)?))
+        })
+        .collect();
+    if targets.is_empty() {
+        return Err(bad(CMD, "select a video clip"));
+    }
+    let out = s.edit_sequence("360 Reframe", |q, _, _| {
+        let mut out = Vec::new();
+        for (c, src) in &targets {
+            let Some((_, it)) = q.find_item_mut(*c) else { continue };
+            // a clip without Motion cannot be filled: leave it as it is
+            if it.effect("motion").is_none() {
+                continue;
+            }
+            let index = match it.effects.iter().position(|e| e.effect == reframe360::ID) {
+                Some(i) => i,
+                None => {
+                    let def = filmcraft_project::find_effect(reframe360::ID).ok_or_else(|| bad(CMD, "the 360 Reframe effect is not declared"))?;
+                    it.effects.push(def.instance());
+                    it.effects.len() - 1
+                }
+            };
+            let pct = reframe360::fill_scale(frame, *src) * 100.0;
+            set_motion_scale(it, *src, frame, pct);
+            out.push(json!({"clip": c.0, "index": index, "scale": pct}));
+        }
+        if out.is_empty() {
+            return Err(bad(CMD, "the clips have no Motion effect to fill the frame with"));
         }
         Ok(out)
     })?;
