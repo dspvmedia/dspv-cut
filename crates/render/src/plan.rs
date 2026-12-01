@@ -500,6 +500,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 frame_rate: seq.settings.frame_rate.as_f64(),
                 working: seq.settings.color.working,
                 scene_peak_nits: cc.deferred_tone_peak_nits,
+                seq_size: (seq.settings.width, seq.settings.height),
             };
             let grade = crate::scene_grade::active(item);
             let ops: Option<Vec<FxOp>> =

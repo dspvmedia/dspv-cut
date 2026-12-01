@@ -4,6 +4,7 @@
 use filmcraft_project::{AudioChannels, ClipId, FieldProcessing, ItemId, ItemKind, Label, TimeInterpolation, TrackItem};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde_json::json;
+use std::sync::Arc;
 
 use crate::Session;
 use crate::media_test_util::tmp_dir;
@@ -73,7 +74,8 @@ fn menus_and_shortcuts_follow_premiere() {
             "Optical Flow",
             "Scale to Frame Size",
             "Fit to frame",
-            "Fill frame"
+            "Fill frame",
+            "360 Reframe"
         ]
     );
     let sc = |id: &str| crate::commands::find(id).unwrap().shortcut;
@@ -1432,4 +1434,423 @@ fn rename_takes_several_clips() {
     // the same name again changes nothing and records nothing
     s.execute("clip.rename", json!({"clips": ids, "name": "Both"})).unwrap();
     assert_eq!(s.history.undo.len(), undo);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 360 Reframe (`clip.reframe360`)
+// ---------------------------------------------------------------------------------------------
+
+/// A sequence of `seq` pixels holding one 4 s clip of a generated picture of `src` pixels (no media
+/// is decoded unless a test inserts a source). Returns the session, the clip and its item.
+fn reframe_session(seq: (u32, u32), src: (u32, u32)) -> (Session, ClipId, ItemId) {
+    let rate = filmcraft_time::FrameRate::FPS_24;
+    let mut p = filmcraft_project::Project::new("reframe");
+    let item = reframe_item(&mut p, src);
+    let settings = filmcraft_project::SequenceSettings { width: seq.0, height: seq.1, frame_rate: rate, ..Default::default() };
+    let sid = p.new_sequence("s", settings, 1, 0, None);
+    let ti =
+        p.make_track_item(item, filmcraft_project::TrackKind::Video, Tick::ZERO, filmcraft_time::TimeRange::new(Tick::ZERO, rate.tick_of(96)), rate).unwrap();
+    let clip = ti.id;
+    p.sequence_mut(sid).unwrap().video_tracks[0].items.push(ti);
+    let mut s = Session { project: std::sync::Arc::new(p), ..Default::default() };
+    s.state.active_sequence = Some(sid);
+    s.state.selection = vec![clip];
+    (s, clip, item)
+}
+
+/// A generated 4 s picture of `src` pixels as a project item.
+fn reframe_item(p: &mut filmcraft_project::Project, src: (u32, u32)) -> ItemId {
+    use filmcraft_media::MediaSource;
+    let rate = filmcraft_time::FrameRate::FPS_24;
+    let g = filmcraft_media::generators::GeneratorSource::new(
+        filmcraft_media::Generator::ColorMatte { color: [0.4, 0.5, 0.6, 1.0] },
+        src.0,
+        src.1,
+        rate,
+        rate.tick_of(96),
+    );
+    p.add_item(
+        "x5",
+        Label::Iris,
+        ItemKind::Media(Box::new(filmcraft_project::MediaClip {
+            media: filmcraft_project::MediaRef::Generator(g.generator.clone()),
+            info: g.info().clone(),
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            identity: None,
+        })),
+        None,
+    )
+}
+
+/// Adds a second clip of `src` pixels after the first on the video track and selects both.
+fn add_reframe_clip(s: &mut Session, src: (u32, u32)) -> ClipId {
+    let rate = filmcraft_time::FrameRate::FPS_24;
+    let sid = s.state.active_sequence.unwrap();
+    let p = Arc::make_mut(&mut s.project);
+    let item = reframe_item(p, src);
+    let ti = p
+        .make_track_item(item, filmcraft_project::TrackKind::Video, rate.tick_of(96), filmcraft_time::TimeRange::new(Tick::ZERO, rate.tick_of(96)), rate)
+        .unwrap();
+    let id = ti.id;
+    p.sequence_mut(sid).unwrap().video_tracks[0].items.push(ti);
+    s.state.selection.push(id);
+    id
+}
+
+fn motion_scale(s: &Session, c: ClipId) -> f64 {
+    f64_param(&clip(s, c.0), "motion", "scale")
+}
+
+fn reframe_effects(s: &Session, c: ClipId) -> usize {
+    clip(s, c.0).effects.iter().filter(|e| e.effect == "reframe_360").count()
+}
+
+const TALL: (u32, u32) = (1080, 1920);
+const X5: (u32, u32) = (5760, 2880);
+
+#[test]
+fn reframe_360_is_one_undo_step() {
+    let (mut s, c, _) = reframe_session((2160, 3840), X5);
+    let before = s.project.to_json();
+    let undo = s.history.undo.len();
+    let r = s.execute("clip.reframe360", json!({})).unwrap();
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    assert_eq!(s.history.undo.last().unwrap().0, "360 Reframe");
+    assert_eq!(r["clips"][0]["clip"], json!(c.0));
+    let fx = clip(&s, c.0).effects.iter().position(|e| e.effect == "reframe_360").unwrap();
+    assert_eq!(r["clips"][0]["index"], json!(fx));
+    assert_eq!(fx, clip(&s, c.0).effects.len() - 1, "at the end of the effects");
+    // the stored scale is what the answer says, from the hand formula: the height needs 3840 / (2880 - 1)
+    let expected = 3840.0 / 2879.0 * 100.0;
+    assert!((motion_scale(&s, c) - expected).abs() < 1e-9, "{}", motion_scale(&s, c));
+    assert!((r["clips"][0]["scale"].as_f64().unwrap() - expected).abs() < 1e-9);
+    let after = s.project.to_json();
+    assert_eq!(clip(&s, c.0).effect("motion").unwrap().param("uniform_scale").unwrap().value, filmcraft_project::ParamValue::Bool(true));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.to_json(), before, "undo restores the project exactly");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project.to_json(), after, "redo reapplies it");
+}
+
+#[test]
+fn a_second_run_adds_no_second_effect_and_refills_after_a_sequence_resize() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    s.execute("clip.reframe360", json!({})).unwrap();
+    assert_eq!(motion_scale(&s, c), 100.0, "1080 x 1920 sits inside 5760 x 2880");
+    s.execute("sequence.settings", json!({"width": 1920, "height": 1080})).unwrap();
+    let r = s.execute("clip.reframe360", json!({})).unwrap();
+    assert_eq!(reframe_effects(&s, c), 1, "no second effect");
+    assert!(reframe_instance(&s, c).unwrap().enabled, "and the one effect is on");
+    assert_eq!(r["clips"][0]["index"], json!(clip(&s, c.0).effects.iter().position(|e| e.effect == "reframe_360").unwrap()));
+    assert_eq!(motion_scale(&s, c), 100.0);
+    // a sequence taller than the picture needs the one pixel overscale
+    s.execute("sequence.settings", json!({"width": 2160, "height": 3840})).unwrap();
+    s.execute("clip.reframe360", json!({})).unwrap();
+    assert_eq!(reframe_effects(&s, c), 1);
+    assert!((motion_scale(&s, c) - 3840.0 / 2879.0 * 100.0).abs() < 1e-9, "{}", motion_scale(&s, c));
+    // the frame is centred and the anchor is the picture's centre
+    let it = clip(&s, c.0);
+    let m = it.effect("motion").unwrap();
+    assert_eq!(m.param("position").unwrap().value, filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(1080.0, 1920.0)));
+    assert_eq!(m.param("anchor").unwrap().value, filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(2880.0, 1440.0)));
+}
+
+/// The first `reframe_360` instance on a clip, or none.
+fn reframe_instance(s: &Session, c: ClipId) -> Option<filmcraft_project::EffectInstance> {
+    clip(s, c.0).effects.iter().find(|e| e.effect == "reframe_360").cloned()
+}
+
+#[test]
+fn an_existing_but_disabled_reframe_is_switched_on_and_keeps_its_values() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    s.execute("clip.reframe360", json!({})).unwrap();
+    s.execute("effects.setParam", json!({"clip": c.0, "effect": "reframe_360", "param": "pan", "value": 40.0})).unwrap();
+    // switch the instance off by hand
+    Arc::make_mut(&mut s.project).sequence_mut(s.state.active_sequence.unwrap()).unwrap().video_tracks[0].items[0]
+        .effects
+        .iter_mut()
+        .filter(|e| e.effect == "reframe_360")
+        .for_each(|e| e.enabled = false);
+    assert!(!reframe_instance(&s, c).unwrap().enabled);
+    s.execute("clip.reframe360", json!({})).unwrap();
+    let e = reframe_instance(&s, c).unwrap();
+    assert!(e.enabled, "running the command again switches the effect back on");
+    assert_eq!(reframe_effects(&s, c), 1, "still one instance");
+    assert_eq!(e.f64_at("pan", Tick::ZERO), 40.0, "its values are untouched");
+}
+
+#[test]
+fn reframe_360_skips_clips_that_are_not_360_and_lists_them() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    let flat = add_reframe_clip(&mut s, (1920, 1080));
+    let flat_before = serde_json::to_string(&clip(&s, flat.0)).unwrap();
+    let undo = s.history.undo.len();
+    let r = s.execute("clip.reframe360", json!({})).unwrap();
+    assert_eq!(s.history.undo.len(), undo + 1);
+    assert_eq!(r["clips"].as_array().unwrap().len(), 1);
+    assert_eq!(r["clips"][0]["clip"], json!(c.0));
+    assert_eq!(r["skipped"], json!([flat.0]));
+    assert_eq!(reframe_effects(&s, c), 1);
+    assert_eq!(reframe_effects(&s, flat), 0, "no effect on the flat clip");
+    assert_eq!(serde_json::to_string(&clip(&s, flat.0)).unwrap(), flat_before, "the flat clip is untouched, Motion included");
+    // with nothing skipped the list is there and empty
+    s.state.selection = vec![c];
+    assert_eq!(s.execute("clip.reframe360", json!({})).unwrap()["skipped"], json!([]));
+}
+
+#[test]
+fn reframe_360_on_only_flat_clips_is_an_error_that_changes_nothing() {
+    let (mut s, flat, _) = reframe_session(TALL, (1920, 1080));
+    let other = add_reframe_clip(&mut s, (1000, 1000));
+    let before = s.project.to_json();
+    let undo = s.history.undo.len();
+    for sel in [json!({}), json!({"clips": [flat.0]}), json!({"clips": [flat.0, other.0]})] {
+        let e = s.execute("clip.reframe360", sel).unwrap_err().to_string();
+        assert!(e.contains("twice as wide as it is tall"), "{e}");
+        assert_eq!(s.project.to_json(), before);
+        assert_eq!(s.history.undo.len(), undo);
+    }
+}
+
+#[test]
+fn scale_to_frame_is_cleared_and_motion_keyframes_are_dropped() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    Arc::make_mut(&mut s.project).sequence_mut(s.state.active_sequence.unwrap()).unwrap().video_tracks[0].items[0].scale_to_frame = true;
+    s.execute("effects.setParam", json!({"clip": c.0, "effect": "motion", "param": "scale", "value": 50.0, "keyframe": true, "time": 0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": c.0, "effect": "motion", "param": "scale", "value": 80.0, "keyframe": true, "time": TICKS_PER_SECOND}))
+        .unwrap();
+    for (param, a, b) in [("position", [100.0, 100.0], [200.0, 300.0]), ("anchor", [10.0, 20.0], [30.0, 40.0])] {
+        for (t, v) in [(0, a), (TICKS_PER_SECOND, b)] {
+            s.execute("effects.setParam", json!({"clip": c.0, "effect": "motion", "param": param, "value": v, "keyframe": true, "time": t})).unwrap();
+        }
+    }
+    assert!(clip(&s, c.0).scale_to_frame);
+    for k in ["scale", "position", "anchor"] {
+        assert!(!clip(&s, c.0).effect("motion").unwrap().param(k).unwrap().keyframes.is_empty(), "{k} starts animated");
+    }
+    s.execute("clip.reframe360", json!({})).unwrap();
+    let it = clip(&s, c.0);
+    assert!(!it.scale_to_frame, "scale to frame is off");
+    for k in ["scale", "position", "anchor"] {
+        assert!(it.effect("motion").unwrap().param(k).unwrap().keyframes.is_empty(), "{k} is no longer animated");
+    }
+    assert_eq!(it.effect("motion").unwrap().param("position").unwrap().value, filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(540.0, 960.0)));
+    assert_eq!(it.effect("motion").unwrap().param("anchor").unwrap().value, filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(2880.0, 1440.0)));
+    assert_eq!(f64_param(&it, "motion", "scale"), 100.0);
+}
+
+#[test]
+fn reframe_360_with_explicit_clips_needs_no_selection() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    s.state.selection.clear();
+    assert!(s.execute("clip.reframe360", json!({})).is_err(), "nothing selected and nothing named");
+    assert_eq!(reframe_effects(&s, c), 0);
+    s.execute("clip.reframe360", json!({"clips": [c.0]})).unwrap();
+    assert_eq!(reframe_effects(&s, c), 1);
+}
+
+#[test]
+fn reframe_360_hostile_parameters_change_nothing() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    let before = s.project.to_json();
+    let undo = s.history.undo.len();
+    for bad in [
+        json!({"clips": [999_999]}),
+        json!({"clips": [c.0, 999_999]}),
+        json!({"clips": "x"}),
+        json!({"clips": 7}),
+        json!({"clips": null}),
+        json!({"clips": []}),
+        json!({"clips": [c.0, "x"]}),
+        json!({"clip": c.0, "clips": [c.0]}),
+    ] {
+        assert!(s.execute("clip.reframe360", bad.clone()).is_err(), "{bad}");
+        assert_eq!(s.project.to_json(), before, "{bad}");
+        assert_eq!(s.history.undo.len(), undo, "{bad}");
+    }
+    // an audio clip
+    let mut d = demo();
+    let a = d.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let before_demo = d.project.to_json();
+    assert!(d.execute("clip.reframe360", json!({"clips": [a]})).is_err());
+    assert_eq!(d.project.to_json(), before_demo);
+    // a clip with no Motion effect
+    Arc::make_mut(&mut s.project).sequence_mut(s.state.active_sequence.unwrap()).unwrap().video_tracks[0].items[0].effects.retain(|e| e.effect != "motion");
+    let before = s.project.to_json();
+    assert!(s.execute("clip.reframe360", json!({})).is_err());
+    assert_eq!(s.project.to_json(), before, "no effect was added to a clip that cannot be filled");
+    assert_eq!(s.history.undo.len(), undo);
+}
+
+#[test]
+fn reframe_360_parameters_go_through_the_engine() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    s.execute("clip.reframe360", json!({})).unwrap();
+    let set =
+        |s: &mut Session, param: &str, value: f64| s.execute("effects.setParam", json!({"clip": c.0, "effect": "reframe_360", "param": param, "value": value}));
+    let read = |s: &Session, param: &str, t: Tick| clip(s, c.0).effect("reframe_360").unwrap().f64_at(param, t);
+    // an angle is not limited to one turn
+    set(&mut s, "pan", 370.0).unwrap();
+    assert_eq!(read(&s, "pan", Tick::ZERO), 370.0);
+    // the field of view is 30 to 150
+    set(&mut s, "fov", 120.0).unwrap();
+    assert_eq!(read(&s, "fov", Tick::ZERO), 120.0);
+    assert!(set(&mut s, "fov", 29.0).is_err());
+    assert!(set(&mut s, "fov", 151.0).is_err());
+    assert_eq!(read(&s, "fov", Tick::ZERO), 120.0, "a refused value changes nothing");
+    // a pan keyframed from 0 to 720 over two seconds turns twice, without wrapping: half way is 360
+    for (t, v) in [(0, 0.0), (2 * TICKS_PER_SECOND, 720.0)] {
+        s.execute("effects.setParam", json!({"clip": c.0, "effect": "reframe_360", "param": "pan", "value": v, "keyframe": true, "time": t})).unwrap();
+    }
+    assert_eq!(read(&s, "pan", Tick(TICKS_PER_SECOND)), 360.0);
+    assert_eq!(read(&s, "pan", Tick(2 * TICKS_PER_SECOND)), 720.0);
+}
+
+/// A 2:1 source that records the scale of every request and answers a colour ramp at that scale.
+struct Recording {
+    info: filmcraft_media::MediaInfo,
+    scales: std::sync::Mutex<Vec<f32>>,
+}
+
+impl filmcraft_media::MediaSource for Recording {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.info
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.scales.lock().unwrap().push(req.scale);
+        let v = self.info.video.as_ref().unwrap();
+        let (w, h) = (((v.width as f32 * req.scale).round() as usize).max(1), ((v.height as f32 * req.scale).round() as usize).max(1));
+        let mut px = vec![255u8; w * h * 4];
+        for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i % w, i / w);
+            p[0] = (x * 255 / w) as u8;
+            p[1] = (y * 255 / h) as u8;
+            p[2] = 90;
+        }
+        Ok(Arc::new(filmcraft_frame::VideoFrame::rgba8(w as u32, h as u32, px)))
+    }
+    fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, 2, frames))
+    }
+}
+
+#[test]
+fn reframe_360_renders_a_full_frame_and_asks_the_source_for_full_size() {
+    use filmcraft_media::MediaSource;
+    // the same shapes as a 1080 x 1920 sequence on a 2:1 picture 1920 high, at a quarter of the pixels
+    let (mut s, c, item) = reframe_session((270, 480), (960, 480));
+    let g = filmcraft_media::generators::GeneratorSource::new(filmcraft_media::Generator::BlackVideo, 960, 480, filmcraft_time::FrameRate::FPS_24, Tick(1));
+    let rec = Arc::new(Recording { info: g.info().clone(), scales: Default::default() });
+    s.execute("clip.reframe360", json!({})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    assert_eq!(motion_scale(&s, c), 100.0);
+    let provider = {
+        let rec = rec.clone();
+        move |i: ItemId| -> Option<filmcraft_media::SharedSource> { (i == item).then(|| rec.clone() as filmcraft_media::SharedSource) }
+    };
+    for (scale, want) in [(1.0_f32, 1.0_f32), (0.5, 0.5)] {
+        rec.scales.lock().unwrap().clear();
+        let img = filmcraft_render::render_sequence(&s.project, seq, Tick::ZERO, filmcraft_render::RenderOptions { scale, ..Default::default() }, &provider);
+        assert_eq!((img.w, img.h), ((270.0 * scale) as usize, (480.0 * scale) as usize));
+        assert!(
+            img.px.as_chunks::<4>().0.iter().all(|p| p.iter().all(|v| v.is_finite()) && p[3] > 0.999),
+            "no transparent or non-finite pixel at scale {scale}"
+        );
+        let asked = rec.scales.lock().unwrap().clone();
+        assert!(!asked.is_empty() && asked.iter().all(|a| *a == want), "scale {scale}: the source was asked for {asked:?}");
+    }
+    // the effect is really in the picture: with it off the same frame is the plain 2:1 picture
+    assert_eq!(reframe_effects(&s, c), 1);
+    let on = filmcraft_render::render_sequence(&s.project, seq, Tick::ZERO, Default::default(), &provider);
+    let mut off_project = (*s.project).clone();
+    for e in &mut off_project.sequence_mut(seq).unwrap().video_tracks[0].items[0].effects {
+        if e.effect == "reframe_360" {
+            e.enabled = false;
+        }
+    }
+    let off = filmcraft_render::render_sequence(&off_project, seq, Tick::ZERO, Default::default(), &provider);
+    assert_ne!(on.to_rgba8(), off.to_rgba8());
+}
+
+/// Runs `clip.reframe360` on a sequence of `seq` pixels over an opaque generated picture of `src`
+/// pixels, renders the frame with `render_sequence` and with `plan_frame` + `execute_cpu`, and
+/// returns both. The source answers a colour ramp, alpha 255 everywhere.
+fn reframe_frames(seq: (u32, u32), src: (u32, u32)) -> [filmcraft_render::Image; 2] {
+    use filmcraft_media::MediaSource;
+    let (mut s, _, item) = reframe_session(seq, src);
+    let g = filmcraft_media::generators::GeneratorSource::new(filmcraft_media::Generator::BlackVideo, src.0, src.1, filmcraft_time::FrameRate::FPS_24, Tick(1));
+    let rec = Arc::new(Recording { info: g.info().clone(), scales: Default::default() });
+    s.execute("clip.reframe360", json!({})).unwrap();
+    let sid = s.state.active_sequence.unwrap();
+    let provider = move |i: ItemId| -> Option<filmcraft_media::SharedSource> { (i == item).then(|| rec.clone() as filmcraft_media::SharedSource) };
+    let direct = filmcraft_render::render_sequence(&s.project, sid, Tick::ZERO, Default::default(), &provider);
+    let plan = filmcraft_render::plan::plan_frame(&s.project, sid, Tick::ZERO, Default::default(), &provider);
+    [direct, filmcraft_render::plan::execute_cpu(&plan)]
+}
+
+/// The smallest alpha in the picture and where it is (a NaN counts as -1).
+fn min_alpha(img: &filmcraft_render::Image) -> (f32, usize, usize) {
+    let mut worst = (f32::INFINITY, 0, 0);
+    for (i, p) in img.px.as_chunks::<4>().0.iter().enumerate() {
+        let a = if p[3].is_nan() { -1.0 } else { p[3] };
+        if a < worst.0 {
+            worst = (a, i % img.w, i / img.w);
+        }
+    }
+    worst
+}
+
+#[test]
+fn reframe_360_fills_every_pixel_when_the_sequence_is_taller_or_wider_than_the_picture() {
+    // taller than the picture (needs the one pixel overscale on the height), and wider than 2:1
+    // (the width needs it); the edge rows and columns must be as opaque as the middle
+    for (seq, src) in [((240, 480), (480, 240)), ((600, 240), (480, 240))] {
+        let [direct, planned] = reframe_frames(seq, src);
+        for (name, img) in [("render_sequence", &direct), ("plan_frame + execute_cpu", &planned)] {
+            assert_eq!((img.w, img.h), (seq.0 as usize, seq.1 as usize), "{name}");
+            assert!(img.px.iter().all(|v| v.is_finite()), "{name} {seq:?}: a non-finite value");
+            let (a, x, y) = min_alpha(img);
+            assert!(a > 0.999, "{name} {seq:?}: alpha {a} at ({x}, {y})");
+        }
+    }
+}
+
+/// KNOWN LIMITATION, pinned so a later change is deliberate and not wanted behaviour: an effect added
+/// after 360 Reframe works on the whole 2:1 layer, not on the view. A blur wider than the 2 px margin
+/// pulls the transparent rest of the layer into the frame edge, so the frame's edge is partly
+/// see-through (measured: alpha 0.5946 on the left and right edge columns for Gaussian Blur 20 on a
+/// 270 x 480 frame over a 960 x 480 picture, 1.0 in the middle). The follow-up, handing later effects a
+/// view-sized layer, is not built.
+#[test]
+fn an_effect_after_360_reframe_works_on_the_whole_picture_and_dims_the_frame_edge() {
+    use filmcraft_media::MediaSource;
+    let (mut s, c, item) = reframe_session((270, 480), (960, 480));
+    let g = filmcraft_media::generators::GeneratorSource::new(filmcraft_media::Generator::BlackVideo, 960, 480, filmcraft_time::FrameRate::FPS_24, Tick(1));
+    let rec = Arc::new(Recording { info: g.info().clone(), scales: Default::default() });
+    let provider = move |i: ItemId| -> Option<filmcraft_media::SharedSource> { (i == item).then(|| rec.clone() as filmcraft_media::SharedSource) };
+    s.execute("clip.reframe360", json!({})).unwrap();
+    let sid = s.state.active_sequence.unwrap();
+    let edge = |s: &Session| {
+        let img = filmcraft_render::render_sequence(&s.project, sid, Tick::ZERO, Default::default(), &provider);
+        let a = |x: usize, y: usize| img.px[(y * img.w + x) * 4 + 3];
+        // the left edge column, the right edge column, and the middle of the frame
+        let rows = (img.h / 2, img.h / 4, 3 * img.h / 4);
+        (a(0, rows.0).min(a(0, rows.1)).min(a(0, rows.2)), a(img.w - 1, rows.0).min(a(img.w - 1, rows.1)), a(img.w / 2, img.h / 2))
+    };
+    let (l, r, mid) = edge(&s);
+    assert!(l > 0.999 && r > 0.999 && mid > 0.999, "without the blur the frame is opaque: {l} {r} {mid}");
+    s.execute("effects.apply", json!({"clips": [c.0], "effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": c.0, "effect": "gaussian_blur", "param": "blurriness", "value": 20.0})).unwrap();
+    let it = clip(&s, c.0);
+    let order: Vec<&str> = it.effects.iter().map(|e| e.effect.as_str()).collect();
+    let (ri, bi) = (order.iter().position(|e| *e == "reframe_360").unwrap(), order.iter().position(|e| *e == "gaussian_blur").unwrap());
+    assert!(bi > ri, "the blur lands after the reframe: {order:?}");
+    let (l, r, mid) = edge(&s);
+    assert!(l < 0.999 && r < 0.999, "the blur leaks transparency into the frame edge: left {l}, right {r}");
+    assert!(mid > 0.999, "the middle of the frame stays opaque: {mid}");
 }

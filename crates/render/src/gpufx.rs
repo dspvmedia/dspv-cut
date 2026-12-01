@@ -222,6 +222,8 @@ pub enum FxOp {
     /// Scene Grade: grading on scene-linear colour with the highlight roll-off at its end
     /// ([`crate::scene_grade`]).
     SceneGrade(crate::scene_grade::SceneParams),
+    /// 360 Reframe: a flat view out of an equirectangular picture ([`crate::reframe360`]).
+    Reframe360(crate::reframe360::Reframe360),
 }
 
 /// Effect ids [`FxOp::eval`] understands (the GPU-capable standard effects).
@@ -263,6 +265,7 @@ pub const GPU_EFFECTS: &[&str] = &[
     "video_limiter",
     "lumetri",
     "scene_grade",
+    "reframe_360",
 ];
 
 /// `Image::transformed` without the mip path: the destination rectangle it writes and the inverse.
@@ -300,6 +303,8 @@ impl FxOp {
         if !e.enabled {
             return None;
         }
+        #[cfg(test)]
+        crate::effects::SEEN_SEQ_SIZES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(cx.seq_size);
         Some(match e.effect.as_str() {
             "brightness_contrast" => FxOp::BrightnessContrast { br: f(e, "brightness", cx) / 100.0 * 0.4, co: 1.0 + f(e, "contrast", cx) / 100.0 },
             "proc_amp" => FxOp::ProcAmp {
@@ -664,6 +669,7 @@ impl FxOp {
                 }
             }
             "scene_grade" => FxOp::SceneGrade(crate::scene_grade::eval(e, cx)),
+            "reframe_360" => FxOp::Reframe360(crate::reframe360::eval(e, cx, w, h)),
             _ => return None,
         })
     }
@@ -720,6 +726,7 @@ impl FxOp {
                     && fin(&[*va, *vmid, *vround, *vfeather, *aspect])
             }
             FxOp::SceneGrade(p) => p.is_finite(),
+            FxOp::Reframe360(p) => p.is_finite(),
         }
     }
 
@@ -1130,6 +1137,7 @@ impl FxOp {
                 });
             }
             FxOp::SceneGrade(p) => crate::effects::scene_grade(img, p),
+            FxOp::Reframe360(p) => crate::reframe360::apply(img, p),
         }
     }
 }
@@ -1244,6 +1252,7 @@ mod tests {
             frame_rate: 24.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             scene_peak_nits: None,
+            seq_size: (0, 0),
         };
         // Both sides of each cutoff, including samples inside the former artificial fade.
         let lo = 90.0 / 255.0;
@@ -1294,6 +1303,7 @@ mod tests {
             frame_rate: 24.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             scene_peak_nits: None,
+            seq_size: (0, 0),
         };
         let on_gpu = |e: &EffectInstance| FxOp::eval(e, &cx, 64, 36).is_some_and(|op| op.gpu_ok());
         let mut e = find_effect("transform").unwrap().instance();

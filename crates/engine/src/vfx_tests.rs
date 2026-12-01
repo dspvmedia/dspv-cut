@@ -65,15 +65,21 @@ fn effects_list_reports_folders_and_badges() {
     assert_eq!(find("crop")["category"], json!(["Legacy", "Video Effects"]));
     assert_eq!(find("luma_key")["badges"], json!({"accelerated": true, "float32": true, "yuv": true}));
     assert_eq!(find("lens_flare")["folder"], "Lights & Glows");
-    // (DSPV Cut adds Scene Grade to Color Correction: not one of Premiere's)
+    // (DSPV Cut adds Scene Grade to Color Correction and 360 Reframe to Immersive Video: not Premiere's)
     let n = arr
         .iter()
         .filter(|e| {
-            e["kind"] == "Video" && e["category"][0] == "Video Effects" && e["folder"] != "Obsolete" && e["folder"] != Value::Null && e["id"] != "scene_grade"
+            e["kind"] == "Video"
+                && e["category"][0] == "Video Effects"
+                && e["folder"] != "Obsolete"
+                && e["folder"] != Value::Null
+                && e["id"] != "scene_grade"
+                && e["id"] != "reframe_360"
         })
         .count();
     assert_eq!(n, 93, "Premiere 26's current Video Effects");
     assert_eq!(find("scene_grade")["category"], json!(["Video Effects", "Color Correction"]));
+    assert_eq!(find("reframe_360")["category"], json!(["Video Effects", "Immersive Video"]));
 }
 
 #[test]
@@ -203,6 +209,7 @@ fn an_old_scene_grade_takes_the_lens_falloff() {
             frame_rate: 24.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             scene_peak_nits: None,
+            seq_size: (0, 0),
         };
         filmcraft_render::scene_grade::eval(&e, &cx).falloff
     };

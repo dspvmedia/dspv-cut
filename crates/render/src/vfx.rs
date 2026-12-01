@@ -108,6 +108,7 @@ impl FxEnv for ItemEnv<'_> {
             frame_rate: self.seq.settings.frame_rate.as_f64(),
             working: self.seq.settings.color.working,
             scene_peak_nits,
+            seq_size: (self.seq.settings.width, self.seq.settings.height),
         };
         // the effects before `upto` in the order they run: the clip's Scene Grade first
         let grade = crate::scene_grade::active(self.item);

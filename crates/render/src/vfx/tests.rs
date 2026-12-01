@@ -20,6 +20,7 @@ fn cx() -> FxCtx<'static> {
         frame_rate: 24.0,
         working: filmcraft_color::WorkingSpace::Rec709,
         scene_peak_nits: None,
+        seq_size: (0, 0),
     }
 }
 
@@ -91,6 +92,7 @@ const NEW_IDS: &[&str] = &[
     "vr_projection",
     "vr_rotate_sphere",
     "vr_sharpen",
+    "reframe_360",
     "alpha_adjust",
     "logo_cutout",
     "echo_glow",

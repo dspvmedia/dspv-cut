@@ -214,6 +214,7 @@ fn effect_tiers_are_ordered() {
     assert!(effect_cost_ms("lumetri") > effect_cost_ms("tint"));
     assert!(effect_cost_ms("tint") > effect_cost_ms("crop"));
     assert_eq!(effect_cost_ms("gaussian_blur"), effect_cost_ms("lumetri"));
+    assert_eq!(effect_cost_ms("reframe_360"), effect_cost_ms("lumetri"), "a 360 view is heavy: trigonometry per pixel");
 }
 
 /// Times every standard video effect on a 1080p frame (run with `--release --ignored --nocapture`)
@@ -237,6 +238,7 @@ fn effect_costs() {
             frame_rate: 24.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             scene_peak_nits: None,
+            seq_size: (0, 0),
         };
         apply(&mut img, &e, &cx);
         let t0 = std::time::Instant::now();

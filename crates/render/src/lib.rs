@@ -28,6 +28,7 @@ pub mod multicam;
 pub mod offline;
 pub mod plan;
 pub mod preview;
+pub mod reframe360;
 pub mod remix;
 pub mod scene;
 pub mod scene_grade;
@@ -353,6 +354,7 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         frame_rate: seq.settings.frame_rate.as_f64(),
         working: seq.settings.color.working,
         scene_peak_nits: None,
+        seq_size: (seq.settings.width, seq.settings.height),
     };
     for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic)) {
         mask::apply_effect(&mut adj, e, &cx);
@@ -591,6 +593,7 @@ pub(crate) fn item_layer_ex(
             frame_rate: seq.settings.frame_rate.as_f64(),
             working: seq.settings.color.working,
             scene_peak_nits,
+            seq_size: (seq.settings.width, seq.settings.height),
         };
         // the clip's Scene Grade runs first and alone rolls the highlights off ([`scene_grade`])
         let grade = scene_grade::active(item);
@@ -848,6 +851,9 @@ mod lumetri_hdr_tests;
 #[cfg(test)]
 #[path = "adjustment_tests.rs"]
 mod adjustment_tests;
+
+#[cfg(test)]
+mod seq_size_tests;
 
 #[cfg(test)]
 #[path = "mixer_tests.rs"]

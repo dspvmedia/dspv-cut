@@ -39,7 +39,16 @@ pub struct FxCtx<'a> {
     /// for the effect to apply ([`crate::scene_grade`]); `None` when it was applied at decode or
     /// the source is not tone mapped.
     pub scene_peak_nits: Option<f32>,
+    /// Full-resolution sequence frame size. Set on the CPU path, the GPU plan and adjustment layers
+    /// alike. `(0, 0)` means unknown (isolated effect tests, previews without a sequence).
+    pub seq_size: (u32, u32),
 }
+
+/// Test probe: the sequence sizes that effect evaluation was handed, so a test can see what each
+/// render path puts in [`FxCtx::seq_size`] (360 Reframe reads it; this checks that every path hands
+/// it over).
+#[cfg(test)]
+pub(crate) static SEEN_SEQ_SIZES: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
 
 pub(crate) fn f(e: &EffectInstance, id: &str, cx: &FxCtx) -> f32 {
     e.f64_at(id, cx.t) as f32
@@ -978,6 +987,7 @@ mod tests {
             frame_rate: 24.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             scene_peak_nits: None,
+            seq_size: (0, 0),
         }
     }
 
@@ -1811,6 +1821,7 @@ mod lumetri_cpu_parity_tests {
             frame_rate: 24.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             scene_peak_nits: None,
+            seq_size: (0, 0),
         };
 
         for (name, params) in cases {
@@ -1852,6 +1863,7 @@ mod lumetri_cpu_parity_tests {
             frame_rate: 24.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             scene_peak_nits: None,
+            seq_size: (0, 0),
         };
         let render = |roundness: f64| {
             let e = effect(&[

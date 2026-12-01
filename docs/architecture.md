@@ -329,7 +329,7 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   Balance, Leave Color, Change to Color, Color Pass, Color Replace, Channel Mix, ASC CDL, Gamma
   Correction, Levels, Extract, Invert, Posterize, Alpha Adjust, Gaussian Blur and Directional Blur
   (and their legacy aliases), Camera Blur, Sharpen, Unsharp Mask, Crop, Edge Feather, Transform,
-  Horizontal / Vertical Flip, Mirror, Offset, Vignette and Video Limiter. When every enabled effect of a media clip is in
+  Horizontal / Vertical Flip, Mirror, Offset, Vignette, Video Limiter and 360 Reframe. When every enabled effect of a media clip is in
   that set (unmasked, with finite parameters, and no Transform shrinking the picture below half
   size, which the CPU pre-filters), the plan hands the GPU the clip's source with
   the effects' parameters evaluated at that time: the source is drawn into an `Rgba32Float`
@@ -342,6 +342,33 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   and handed to the GPU as an image (a layer image keeps its clip's blend mode), so both paths
   give the same picture. Setting `FILMCRAFT_CPU_COMPOSITE=1`
   forces the CPU path in the desktop app.
+- **360 Reframe.** `reframe_360` (Pan, Tilt, Roll, Field of View 30 to 150) shows a flat view of a
+  2:1 (equirectangular) picture. It runs on the CPU (`render::reframe360`, the reference) and on
+  the GPU (`OP_REFRAME_360`, `fn reframe_360` in `crates/gpu/src/fx.wgsl`), with the same `f32` maths in the same order, and
+  `crates/gpu/src/reframe360_tests.rs` holds the two to 5e-4 per channel. The effect needs to know
+  the sequence's frame size as well as the picture's, so an effect context carries both. A picture
+  that is not 2:1, or an angle that is not a finite number, leaves the picture untouched. The
+  `clip.reframe360` command adds the effect once per clip and sets Motion so the window fills the
+  sequence frame, as one undo step. The Motion scale is `reframe360::fill_scale`: on each axis,
+  `sequence side / (picture side - 1)` when the sequence side is larger than the picture side, and
+  exactly 1 when it is not; the larger of the two axes wins. The minus one matters: the window
+  samples between pixel centres, so at a plain `sequence / picture` scale the frame's outermost
+  rows and columns would come out partly transparent. Running the command again switches the
+  effect back on if it was off and refits the clip after the sequence has been resized. The
+  command skips clips that are not 2:1 (`reframe360::is_equirect`, within one per cent, the same
+  test the effect uses), clips with no Motion and clips with no known picture size, and lists them
+  under `skipped`; if every clip is skipped it is an error and nothing changes. The rotation is
+  roll, then tilt, then pan: `R = Ry(pan) * Rx(tilt) * Rz(roll)`; positive Pan looks right and
+  positive Tilt looks up. Pixel aspect ratio is ignored, so in a sequence with non-square pixels
+  the view does not fill the frame.
+  **Known limitation: effects after 360 Reframe.** The effect leaves a 2:1 layer with the view in
+  its middle, and every effect after it works on that whole layer, not on the view. Colour-only
+  effects are fine. Effects that depend on position or spread pixels (a vignette is sized and
+  centred on the whole 360 picture, so it falls mostly outside the view; a blur or sharpen wider
+  than the 2 px margin pulls the transparent rest of the layer into the frame edge and leaves a
+  dim rim) should go before 360 Reframe, or wait for the follow-up. The follow-up is known and
+  not built: handing later effects a layer the size of the view. A test in `clip_ops_tests.rs`
+  pins today's behaviour.
 - **CPU compositor shortcuts.** The CPU compositor, which is what export runs, works on
   premultiplied linear `f32` images, 33 MB at 1080p, so what it does not allocate, convert or mix
   is time saved. Three shortcuts, each of which gives the general path's bits (compared bit for
