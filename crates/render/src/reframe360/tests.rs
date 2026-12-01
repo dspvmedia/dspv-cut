@@ -117,6 +117,49 @@ fn pan_370_draws_the_same_as_pan_10() {
     assert_eq!(eval(&effect(-350.0, 0.0, 0.0, 90.0), &c, 360, 180), b);
 }
 
+fn turn(r: [[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|i| r[i][0] * v[0] + r[i][1] * v[1] + r[i][2] * v[2])
+}
+
+#[test]
+fn pan_and_tilt_combine_in_the_stated_order() {
+    // R = Ry(pan) * Rx(tilt) * Rz(roll) turns a ray by roll first, then tilt, then pan.
+    // Worked by hand for pan 90, tilt 45 on the view axis (0, 0, 1):
+    //   tilt 45 looks up:        (0, sin 45, cos 45) = (0, 0.7071, 0.7071)
+    //   pan 90 turns that right: (0.7071, 0.7071, 0)  -> longitude 90, latitude 45
+    // (pan first and tilt after would give longitude 90, latitude 0.)
+    let r = rotation(90.0, 45.0, 0.0);
+    let d = turn(r, [0.0, 0.0, 1.0]);
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    for (got, want) in d.into_iter().zip([h, h, 0.0]) {
+        near(got, want, 1e-6, "pan 90 after tilt 45");
+    }
+    // and through the whole effect: red 0.5 + 90/360, green 0.5 - 45/180
+    let o = reframed(&lonlat_picture(720, 360), &effect(90.0, 45.0, 0.0, 90.0), &cx(1.0, (0, 0)));
+    let c = px(&o, 360, 180);
+    near(c[0], 0.75, 3e-3, "longitude 90");
+    near(c[1], 0.25, 3e-3, "latitude 45");
+}
+
+#[test]
+fn tilt_and_roll_combine_in_the_stated_order() {
+    // Worked by hand for tilt 45, roll 90 on the ray (1, 0, 0) (a ray off to the right):
+    //   roll 90 turns it clockwise, the right becomes up:  (0, 1, 0)
+    //   tilt 45 about the x axis, looking up:              (0, cos 45, -sin 45) = (0, 0.7071, -0.7071)
+    // (tilt first and roll after would give (0, 1, 0).)
+    let r = rotation(0.0, 45.0, 90.0);
+    let d = turn(r, [1.0, 0.0, 0.0]);
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    for (got, want) in d.into_iter().zip([0.0, h, -h]) {
+        near(got, want, 1e-6, "tilt 45 after roll 90");
+    }
+    // all three: pan 90 then turns (0, 0.7071, -0.7071) to (-0.7071, 0.7071, 0)
+    let d = turn(rotation(90.0, 45.0, 90.0), [1.0, 0.0, 0.0]);
+    for (got, want) in d.into_iter().zip([-h, h, 0.0]) {
+        near(got, want, 1e-6, "pan 90 after tilt 45 after roll 90");
+    }
+}
+
 /// A flat wall one unit in front of the viewer, seen all round: red is the wall's x, green its y
 /// (both measured as `tan`, so a straight line of the wall is a level set of one channel).
 fn wall_picture(w: usize, h: usize) -> Image {
@@ -251,7 +294,7 @@ fn fill_scale_covers_the_sequence_and_never_shrinks_the_picture() {
 #[test]
 fn sequences_are_filled_edge_to_edge_on_a_5760_by_2880_picture() {
     // a flat opaque picture: only coverage matters here, the colours are checked elsewhere
-    for seq in [(1080u32, 1920u32), (1920, 1080), (2160, 3840), (3440, 1440)] {
+    for seq in [(1080u32, 1920u32), (1920, 1080), (2160, 3840), (3440, 1440), (5760, 2880)] {
         let pic = Image::filled(5760, 2880, [0.25, 0.5, 0.75, 1.0]);
         let s = fill_scale(seq, (5760, 2880));
         let p = eval(&effect(0.0, 0.0, 0.0, 90.0), &cx(1.0, seq), 5760, 2880);
