@@ -1765,3 +1765,46 @@ fn reframe_360_renders_a_full_frame_and_asks_the_source_for_full_size() {
     let off = filmcraft_render::render_sequence(&off_project, seq, Tick::ZERO, Default::default(), &provider);
     assert_ne!(on.to_rgba8(), off.to_rgba8());
 }
+
+/// Runs `clip.reframe360` on a sequence of `seq` pixels over an opaque generated picture of `src`
+/// pixels, renders the frame with `render_sequence` and with `plan_frame` + `execute_cpu`, and
+/// returns both. The source answers a colour ramp, alpha 255 everywhere.
+fn reframe_frames(seq: (u32, u32), src: (u32, u32)) -> [filmcraft_render::Image; 2] {
+    use filmcraft_media::MediaSource;
+    let (mut s, _, item) = reframe_session(seq, src);
+    let g = filmcraft_media::generators::GeneratorSource::new(filmcraft_media::Generator::BlackVideo, src.0, src.1, filmcraft_time::FrameRate::FPS_24, Tick(1));
+    let rec = Arc::new(Recording { info: g.info().clone(), scales: Default::default() });
+    s.execute("clip.reframe360", json!({})).unwrap();
+    let sid = s.state.active_sequence.unwrap();
+    let provider = move |i: ItemId| -> Option<filmcraft_media::SharedSource> { (i == item).then(|| rec.clone() as filmcraft_media::SharedSource) };
+    let direct = filmcraft_render::render_sequence(&s.project, sid, Tick::ZERO, Default::default(), &provider);
+    let plan = filmcraft_render::plan::plan_frame(&s.project, sid, Tick::ZERO, Default::default(), &provider);
+    [direct, filmcraft_render::plan::execute_cpu(&plan)]
+}
+
+/// The smallest alpha in the picture and where it is (a NaN counts as -1).
+fn min_alpha(img: &filmcraft_render::Image) -> (f32, usize, usize) {
+    let mut worst = (f32::INFINITY, 0, 0);
+    for (i, p) in img.px.as_chunks::<4>().0.iter().enumerate() {
+        let a = if p[3].is_nan() { -1.0 } else { p[3] };
+        if a < worst.0 {
+            worst = (a, i % img.w, i / img.w);
+        }
+    }
+    worst
+}
+
+#[test]
+fn reframe_360_fills_every_pixel_when_the_sequence_is_taller_or_wider_than_the_picture() {
+    // taller than the picture (needs the one pixel overscale on the height), and wider than 2:1
+    // (the width needs it); the edge rows and columns must be as opaque as the middle
+    for (seq, src) in [((240, 480), (480, 240)), ((600, 240), (480, 240))] {
+        let [direct, planned] = reframe_frames(seq, src);
+        for (name, img) in [("render_sequence", &direct), ("plan_frame + execute_cpu", &planned)] {
+            assert_eq!((img.w, img.h), (seq.0 as usize, seq.1 as usize), "{name}");
+            assert!(img.px.iter().all(|v| v.is_finite()), "{name} {seq:?}: a non-finite value");
+            let (a, x, y) = min_alpha(img);
+            assert!(a > 0.999, "{name} {seq:?}: alpha {a} at ({x}, {y})");
+        }
+    }
+}
