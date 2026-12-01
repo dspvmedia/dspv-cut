@@ -354,6 +354,8 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             ];
             out.push(step(OP_LUMETRI, [*creative_on as u32, *vignette_on as u32, 0, 0], &p));
         }
+        // 360 Reframe has no shader yet: it is not in `GPU_EFFECTS` and its `gpu_ok` is false, so it never gets here.
+        FxOp::Reframe360(_) => {}
     }
     out
 }

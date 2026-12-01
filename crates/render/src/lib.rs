@@ -28,6 +28,7 @@ pub mod multicam;
 pub mod offline;
 pub mod plan;
 pub mod preview;
+pub mod reframe360;
 pub mod remix;
 pub mod scene;
 pub mod scene_grade;
