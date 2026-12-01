@@ -222,8 +222,7 @@ pub enum FxOp {
     /// Scene Grade: grading on scene-linear colour with the highlight roll-off at its end
     /// ([`crate::scene_grade`]).
     SceneGrade(crate::scene_grade::SceneParams),
-    /// 360 Reframe: a flat view out of an equirectangular picture ([`crate::reframe360`]). CPU only
-    /// for now: it is not in [`GPU_EFFECTS`] and [`gpu_ok`](Self::gpu_ok) is false.
+    /// 360 Reframe: a flat view out of an equirectangular picture ([`crate::reframe360`]).
     Reframe360(crate::reframe360::Reframe360),
 }
 
@@ -266,6 +265,7 @@ pub const GPU_EFFECTS: &[&str] = &[
     "video_limiter",
     "lumetri",
     "scene_grade",
+    "reframe_360",
 ];
 
 /// `Image::transformed` without the mip path: the destination rectangle it writes and the inverse.
@@ -726,8 +726,7 @@ impl FxOp {
                     && fin(&[*va, *vmid, *vround, *vfeather, *aspect])
             }
             FxOp::SceneGrade(p) => p.is_finite(),
-            // no shader yet: the clip stays on the CPU until the WGSL op exists
-            FxOp::Reframe360(_) => false,
+            FxOp::Reframe360(p) => p.is_finite(),
         }
     }
 

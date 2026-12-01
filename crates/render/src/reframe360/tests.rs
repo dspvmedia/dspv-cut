@@ -392,9 +392,9 @@ fn it_is_dispatched_by_effect_apply_and_leaves_other_pictures_alone() {
     let mut o = lonlat_picture(720, 360);
     crate::effects::apply(&mut o, &off, &cx(1.0, (0, 0)));
     assert!(o == lonlat_picture(720, 360), "disabled: untouched");
-    // the op stays on the CPU until it has a shader
-    assert!(!crate::gpufx::FxOp::eval(&e, &cx(1.0, (0, 0)), 720, 360).is_some_and(|op| op.gpu_ok()));
-    assert!(!crate::gpufx::GPU_EFFECTS.contains(&ID));
+    // the op runs on the GPU when its numbers are finite
+    assert!(crate::gpufx::FxOp::eval(&e, &cx(1.0, (0, 0)), 720, 360).is_some_and(|op| op.gpu_ok()));
+    assert!(crate::gpufx::GPU_EFFECTS.contains(&ID));
 }
 
 #[test]

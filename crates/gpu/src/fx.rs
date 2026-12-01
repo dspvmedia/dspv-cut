@@ -58,6 +58,7 @@ const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
 const OP_SCENE_GRADE: u32 = 37;
+const OP_REFRAME_360: u32 = 38;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -354,8 +355,30 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             ];
             out.push(step(OP_LUMETRI, [*creative_on as u32, *vignette_on as u32, 0, 0], &p));
         }
-        // 360 Reframe has no shader yet: it is not in `GPU_EFFECTS` and its `gpu_ok` is false, so it never gets here.
-        FxOp::Reframe360(_) => {}
+        FxOp::Reframe360(r) => {
+            // an effect that is off (not a 360 picture, or a non-finite input) leaves the picture alone: no pass
+            if r.active && r.is_finite() {
+                let m = r.rot;
+                let p = [
+                    m[0][0],
+                    m[0][1],
+                    m[0][2],
+                    m[1][0],
+                    m[1][1],
+                    m[1][2],
+                    m[2][0],
+                    m[2][1],
+                    m[2][2],
+                    r.fov_half,
+                    r.k,
+                    r.half[0],
+                    r.half[1],
+                    r.centre[0],
+                    r.centre[1],
+                ];
+                out.push(step(OP_REFRAME_360, r.rect, &p));
+            }
+        }
     }
     out
 }

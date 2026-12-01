@@ -2229,6 +2229,7 @@ dependencies = [
  "filmcraft-time",
  "image",
  "log",
+ "naga",
  "pollster 1.0.1",
  "rayon",
  "wgpu",

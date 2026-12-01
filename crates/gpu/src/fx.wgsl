@@ -58,6 +58,7 @@ const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
 const OP_SCENE_GRADE: u32 = 37u;
+const OP_REFRAME_360: u32 = 38u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -749,6 +750,71 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
     return dec(v);
 }
 
+// ---- 360 Reframe (`filmcraft_render::reframe360`, the CPU reference): the same operations in the
+// same order, in f32. Parameters: p0..p2.x the rotation, row by row (`R`, view direction to sphere
+// direction, applied as `out[i] = sum_j R[i][j] * v[j]`), p2.y half the field of view (radians), p2.z
+// the wide-view blend k, p2.w and p3.x half the window's width and height, p3.y and p3.z the window's
+// centre; i1 the destination rect (x0 x1 y0 y1). Written with vectors and no indexed writes (FXC).
+
+const REFRAME_PI: f32 = 3.14159265358979323846;
+const REFRAME_TAU: f32 = 6.28318530717958647692;
+
+// `reframe360::sample_wrap`: bilinear at continuous pixel coordinates (centres at +0.5), wrapping
+// across the seam and clamping at the poles.
+fn reframe_sample(x: f32, y: f32) -> vec4<f32> {
+    let s = size();
+    let fx = x - 0.5;
+    let fy = clamp(y - 0.5, 0.0, f32(s.y - 1));
+    let x0f = floor(fx);
+    let y0f = floor(fy);
+    let tx = fx - x0f;
+    let ty = fy - y0f;
+    let x0 = i32(x0f);
+    let y0 = i32(y0f);
+    let xa = ((x0 % s.x) + s.x) % s.x;
+    let xb = ((x0 + 1) % s.x + s.x) % s.x;
+    let ya = clamp(y0, 0, s.y - 1);
+    let yb = clamp(y0 + 1, 0, s.y - 1);
+    let a = ld(vec2(xa, ya));
+    let b = ld(vec2(xb, ya));
+    let c = ld(vec2(xa, yb));
+    let d = ld(vec2(xb, yb));
+    let top = a + (b - a) * tx;
+    let bot = c + (d - c) * tx;
+    return top + (bot - top) * ty;
+}
+
+fn reframe_360(p: vec2<i32>, pc: vec2<f32>) -> vec4<f32> {
+    if u32(p.x) < u.i1.x || u32(p.x) >= u.i1.y || u32(p.y) < u.i1.z || u32(p.y) >= u.i1.w {
+        return vec4(0.0);
+    }
+    let fov_half = u.p2.y;
+    let k = u.p2.z;
+    let half_win = vec2(u.p2.w, u.p3.x);
+    let dx = pc.x - u.p3.y;
+    let dy = pc.y - u.p3.z;
+    // view_ray: the ray through the window point, +z the view axis, +y up
+    let r = length(vec2(dx, dy));
+    let rho = r / max(half_win.x, half_win.y);
+    let theta = (1.0 - k) * atan(rho * tan(fov_half)) + k * (rho * fov_half);
+    let sn = sin(theta);
+    let cs = cos(theta);
+    var v = vec3(0.0, 0.0, 1.0);
+    if r > 0.0 {
+        v = vec3(sn * dx / r, -sn * dy / r, cs);
+    }
+    // dir = R * v, row by row like the CPU
+    let r0 = vec3(u.p0.x, u.p0.y, u.p0.z);
+    let r1 = vec3(u.p0.w, u.p1.x, u.p1.y);
+    let r2 = vec3(u.p1.z, u.p1.w, u.p2.x);
+    let d = vec3(r0.x * v.x + r0.y * v.y + r0.z * v.z, r1.x * v.x + r1.y * v.y + r1.z * v.z, r2.x * v.x + r2.y * v.y + r2.z * v.z);
+    let lon = atan2(d.x, d.z);
+    let lat = asin(clamp(d.y, -1.0, 1.0));
+    let wf = f32(u.i0.y);
+    let hf = f32(u.i0.z);
+    return reframe_sample((lon / REFRAME_TAU + 0.5) * wf, (0.5 - lat / REFRAME_PI) * hf);
+}
+
 // One output pixel of every op but the running-sum box blur.
 fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
     let s = size();
@@ -832,6 +898,9 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             }
             let o = ld(p);
             return select(o, o * a, a < 1.0);
+        }
+        case OP_REFRAME_360: {
+            return reframe_360(p, pc);
         }
         case OP_RESAMPLE: {
             // inverse map p0 = (a b c d), p1 = (e f opacity valid); rect i1 = x0 x1 y0 y1
