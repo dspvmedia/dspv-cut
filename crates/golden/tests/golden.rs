@@ -32,6 +32,8 @@ struct Scene {
     seq: ItemId,
     sources: SourceMap,
     frame: i64,
+    /// The sequence's size in pixels (W x H unless the scene says otherwise).
+    size: (u32, u32),
 }
 
 struct Builder {
@@ -39,18 +41,29 @@ struct Builder {
     map: SourceMap,
     seq: ItemId,
     next_transition: u64,
+    size: (u32, u32),
 }
 
 impl Builder {
     fn new(video_tracks: usize) -> Self {
+        Self::sized((W, H), video_tracks)
+    }
+
+    /// A builder whose sequence is `size` pixels.
+    fn sized(size: (u32, u32), video_tracks: usize) -> Self {
         let mut p = Project::new("golden");
-        let seq = p.new_sequence("golden", SequenceSettings { width: W, height: H, frame_rate: RATE, ..Default::default() }, video_tracks, 0, None);
-        Builder { p, map: SourceMap::default(), seq, next_transition: 1 }
+        let seq = p.new_sequence("golden", SequenceSettings { width: size.0, height: size.1, frame_rate: RATE, ..Default::default() }, video_tracks, 0, None);
+        Builder { p, map: SourceMap::default(), seq, next_transition: 1, size }
     }
 
     /// A generated media item (640×360, 24 fps, 10 s).
     fn media(&mut self, g: Generator) -> ItemId {
-        let src = GeneratorSource::new(g, 640, 360, RATE, Tick(10 * TICKS_PER_SECOND));
+        self.media_sized(g, (640, 360))
+    }
+
+    /// A generated media item of `size` pixels (24 fps, 10 s).
+    fn media_sized(&mut self, g: Generator, size: (u32, u32)) -> ItemId {
+        let src = GeneratorSource::new(g, size.0, size.1, RATE, Tick(10 * TICKS_PER_SECOND));
         let info = src.info().clone();
         let id = self.p.add_item(
             &info.name.clone(),
@@ -142,7 +155,7 @@ impl Builder {
     }
 
     fn at(self, frame: i64) -> Scene {
-        Scene { project: self.p, seq: self.seq, sources: self.map, frame }
+        Scene { project: self.p, seq: self.seq, sources: self.map, frame, size: self.size }
     }
 }
 
@@ -609,6 +622,32 @@ fn vfx_stylize() -> Scene {
     b.at(12)
 }
 
+/// 360 Reframe: a generated 2:1 picture (no seam, no bars) shown as a flat window at pan 30, tilt 10,
+/// field of view 100, in a 9:16 sequence. The setup is what `clip.reframe360` does (the golden crate
+/// sits below the engine, so it cannot call the command): the effect is added, Motion fills the frame
+/// with `reframe360::fill_scale` and the clip is centred on the sequence.
+fn vfx_reframe_360() -> Scene {
+    const SEQ: (u32, u32) = (180, 320);
+    const PICTURE: (u32, u32) = (320, 160);
+    let mut b = Builder::sized(SEQ, 1);
+    let pic = b.media_sized(Generator::Demo(DemoScene::Aurora), PICTURE);
+    let c = b.place(0, pic, 0, 48);
+    b.effect(c, filmcraft_render::reframe360::ID, &[("pan", fl(30.0)), ("tilt", fl(10.0)), ("fov", fl(100.0))]);
+    b.clip(c).scale_to_frame = false;
+    let pct = filmcraft_render::reframe360::fill_scale(SEQ, PICTURE) * 100.0;
+    b.fixed(
+        c,
+        "motion",
+        &[
+            ("scale", fl(pct)),
+            ("uniform_scale", ParamValue::Bool(true)),
+            ("position", pt(f64::from(SEQ.0) / 2.0, f64::from(SEQ.1) / 2.0)),
+            ("anchor", pt(f64::from(PICTURE.0) / 2.0, f64::from(PICTURE.1) / 2.0)),
+        ],
+    );
+    b.at(12)
+}
+
 /// (name, title, scene).
 fn scenes() -> Vec<(&'static str, &'static str, fn() -> Scene)> {
     vec![
@@ -638,6 +677,7 @@ fn scenes() -> Vec<(&'static str, &'static str, fn() -> Scene)> {
         ("vfx_spacer_stroke_shadow", "Spacer, Stroke and Long Shadow over a Gradient", vfx_spacer_stroke_shadow),
         ("vfx_vr_rotate", "VR Rotate Sphere", vfx_vr_rotate),
         ("vfx_stylize", "Channel Mix, Color Emboss and Rounded Crop", vfx_stylize),
+        ("vfx_reframe_360", "360 Reframe: pan 30, tilt 10, field of view 100 in a 9:16 sequence", vfx_reframe_360),
     ]
 }
 
@@ -652,8 +692,9 @@ fn golden_path(name: &str) -> PathBuf {
 
 fn check(name: &str) {
     let (_, title, make) = scenes().into_iter().find(|(n, _, _)| *n == name).unwrap();
-    let img = render_cpu(&make());
-    assert_eq!((img.w, img.h), (W, H));
+    let scene = make();
+    let img = render_cpu(&scene);
+    assert_eq!((img.w, img.h), scene.size);
     let d = assert_golden(&golden_path(name), &img, Tolerance::RENDER, title, &format!("crates/golden/tests/golden.rs ({name})"));
     eprintln!("{name}: {d}");
 }
@@ -705,7 +746,8 @@ goldens!(
     vfx_glows,
     vfx_spacer_stroke_shadow,
     vfx_vr_rotate,
-    vfx_stylize
+    vfx_stylize,
+    vfx_reframe_360
 );
 
 /// Effects panel ▸ Lumetri Presets thumbnail grid: every built-in preset graded by our Lumetri on
@@ -720,6 +762,20 @@ fn lumetri_presets_grid() {
     eprintln!("{name}: {d}");
 }
 
+/// The 360 Reframe scene shows the effect's window, not just the filled picture: without the effect the
+/// same clip renders a visibly different frame.
+#[test]
+fn reframe_scene_shows_the_effect() {
+    let with = vfx_reframe_360();
+    let mut without = vfx_reframe_360();
+    let seq = without.seq;
+    for it in &mut without.project.sequence_mut(seq).unwrap().video_tracks[0].items {
+        it.effects.retain(|e| e.effect != filmcraft_render::reframe360::ID);
+    }
+    let d = diff(&render_cpu(&with), &render_cpu(&without)).unwrap();
+    assert!(d.psnr < 30.0, "the effect changes nothing ({d})");
+}
+
 /// Sanity: the scenes are not trivially empty or identical to each other.
 #[test]
 fn scenes_are_distinct() {
@@ -730,7 +786,8 @@ fn scenes_are_distinct() {
     }
     for i in 0..imgs.len() {
         for j in i + 1..imgs.len() {
-            let d = diff(&imgs[i].1, &imgs[j].1).unwrap();
+            // pictures of different sizes are distinct by construction
+            let Ok(d) = diff(&imgs[i].1, &imgs[j].1) else { continue };
             assert!(d.psnr < 30.0, "{} and {} are near-identical ({d})", imgs[i].0, imgs[j].0);
         }
     }

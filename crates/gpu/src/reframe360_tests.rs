@@ -70,12 +70,13 @@ fn picture(w: u32, h: u32) -> Vec<f32> {
 /// The window sizes a reel and a landscape sequence ask for.
 const WINDOWS: [(u32, u32); 2] = [(1080, 1920), (1920, 1080)];
 
-/// (fov, pan, tilt, roll) rows: the brief's table in full, then combined angles over the wide fovs
+/// (fov, pan, tilt, roll) rows: the brief's table in full (plus pan 180, which puts the picture's seam
+/// at the window's centre), then combined angles over the wide fovs
 /// so a transposed or reordered matrix in the shader cannot hide behind a single-axis case.
 fn table() -> Vec<(f64, f64, f64, f64)> {
     let mut rows = Vec::new();
     for fov in [30.0, 90.0, 109.0, 111.0, 150.0] {
-        for pan in [0.0, 45.0, 370.0] {
+        for pan in [0.0, 45.0, 180.0, 370.0] {
             for tilt in [0.0, 60.0, -89.0] {
                 for roll in [0.0, 30.0] {
                     rows.push((fov, pan, tilt, roll));
@@ -150,6 +151,73 @@ fn gpu_matches_cpu() {
         }
     }
     eprintln!("reframe360 parity: {cases} cases, worst max difference {:.2e} ({})", worst_all.0, worst_all.1);
+}
+
+/// A 2:1 picture that jumps at the seam: red is the column's position (0 at the left edge, 1 at the
+/// right edge), so the last column and the first are at opposite ends. Green is the row's position.
+/// Blue is 0.25, alpha 1; every value is a half float.
+fn ramp_picture(w: u32, h: u32) -> Vec<f32> {
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            px.extend_from_slice(&[(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32, 0.25, 1.0].map(half));
+        }
+    }
+    px
+}
+
+/// Samples that straddle the seam are blended across it, not clamped at the picture's edge. With pan
+/// 180 the seam runs through the middle of the window, and the picture's red jumps from 1 to 0 there,
+/// so a shader that clamped the column index would give a hard step in the wrong place and a flat
+/// ramp end, differing from the CPU by a large part of the range.
+///
+/// The picture jumps, so a coordinate that differs by a thousandth of a pixel moves a value by up to a
+/// thousandth of the jump. The comparison therefore allows each pixel 2 % of the CPU result's local
+/// gradient (the largest step to a neighbour in red) on top of the usual 5e-4: a coordinate off by
+/// 0.02 of an output pixel passes, a wrong seam cannot.
+#[test]
+fn the_seam_wraps_like_the_cpu() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (1024u32, 512u32);
+    let px = ramp_picture(w, h);
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+    for (pan, tilt, fov) in [(180.0, 0.0, 90.0), (180.0, 30.0, 60.0), (170.0, -20.0, 110.0)] {
+        let label = format!("pan {pan} tilt {tilt} fov {fov}");
+        let win = (960u32, 540u32);
+        let op = FxOp::eval(&effect(pan, tilt, 0.0, fov), &cx(win), w as usize, h as usize).expect("op");
+        let FxOp::Reframe360(p) = &op else { panic!("not a reframe op") };
+        let rect = p.rect.map(|v| v as usize);
+        let mut cpu = cpu_image(w, h, &px);
+        op.apply(&mut cpu);
+        let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, ops: vec![op.clone()] }).expect("effect image");
+        let red = |img: &[f32], x: usize, y: usize| img[(y * w as usize + x) * 4];
+        let [x0, x1, y0, y1] = rect;
+        let (mut steep, mut compared, mut worst) = (0usize, 0usize, 0f32);
+        for y in y0 + 1..y1 - 1 {
+            for x in x0 + 1..x1 - 1 {
+                let here = red(&cpu.px, x, y);
+                let grad = [red(&cpu.px, x - 1, y), red(&cpu.px, x + 1, y), red(&cpu.px, x, y - 1), red(&cpu.px, x, y + 1)]
+                    .iter()
+                    .fold(0f32, |m, v| m.max((v - here).abs()));
+                if grad > 0.1 {
+                    steep += 1;
+                }
+                let diff = (here - red(&gpu, x, y)).abs();
+                let allowed = 5e-4 + 0.02 * grad;
+                assert!(diff <= allowed, "{label}: red at ({x}, {y}) is {} on the GPU and {here} on the CPU (gradient {grad})", red(&gpu, x, y));
+                worst = worst.max(diff);
+                compared += 1;
+            }
+        }
+        // the seam is in view: a column of steep pixels the whole height of the window (more than a
+        // few hundred), otherwise this test would be proving nothing
+        assert!(steep > (y1 - y0) / 2, "{label}: only {steep} steep pixels; the seam is not in the window");
+        eprintln!("seam {label}: {compared} pixels compared, {steep} steep, worst red difference {worst:.2e}");
+    }
 }
 
 /// The sequence the command builds: the layer is the whole picture, the effect draws the window, and

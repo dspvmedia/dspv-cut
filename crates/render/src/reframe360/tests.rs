@@ -393,7 +393,10 @@ fn it_is_dispatched_by_effect_apply_and_leaves_other_pictures_alone() {
     crate::effects::apply(&mut o, &off, &cx(1.0, (0, 0)));
     assert!(o == lonlat_picture(720, 360), "disabled: untouched");
     // the op runs on the GPU when its numbers are finite
-    assert!(crate::gpufx::FxOp::eval(&e, &cx(1.0, (0, 0)), 720, 360).is_some_and(|op| op.gpu_ok()));
+    // (`gpu_ok` is also true for an inactive op, so the op must be live as well)
+    let op = crate::gpufx::FxOp::eval(&e, &cx(1.0, (0, 0)), 720, 360);
+    assert!(op.as_ref().is_some_and(|op| op.gpu_ok()));
+    assert!(matches!(op, Some(crate::gpufx::FxOp::Reframe360(p)) if p.active), "the op is active");
     assert!(crate::gpufx::GPU_EFFECTS.contains(&ID));
 }
 
