@@ -1624,12 +1624,23 @@ fn scale_to_frame_is_cleared_and_motion_keyframes_are_dropped() {
     s.execute("effects.setParam", json!({"clip": c.0, "effect": "motion", "param": "scale", "value": 50.0, "keyframe": true, "time": 0})).unwrap();
     s.execute("effects.setParam", json!({"clip": c.0, "effect": "motion", "param": "scale", "value": 80.0, "keyframe": true, "time": TICKS_PER_SECOND}))
         .unwrap();
+    for (param, a, b) in [("position", [100.0, 100.0], [200.0, 300.0]), ("anchor", [10.0, 20.0], [30.0, 40.0])] {
+        for (t, v) in [(0, a), (TICKS_PER_SECOND, b)] {
+            s.execute("effects.setParam", json!({"clip": c.0, "effect": "motion", "param": param, "value": v, "keyframe": true, "time": t})).unwrap();
+        }
+    }
     assert!(clip(&s, c.0).scale_to_frame);
-    assert!(!clip(&s, c.0).effect("motion").unwrap().param("scale").unwrap().keyframes.is_empty());
+    for k in ["scale", "position", "anchor"] {
+        assert!(!clip(&s, c.0).effect("motion").unwrap().param(k).unwrap().keyframes.is_empty(), "{k} starts animated");
+    }
     s.execute("clip.reframe360", json!({})).unwrap();
     let it = clip(&s, c.0);
     assert!(!it.scale_to_frame, "scale to frame is off");
-    assert!(it.effect("motion").unwrap().param("scale").unwrap().keyframes.is_empty(), "the scale is no longer animated");
+    for k in ["scale", "position", "anchor"] {
+        assert!(it.effect("motion").unwrap().param(k).unwrap().keyframes.is_empty(), "{k} is no longer animated");
+    }
+    assert_eq!(it.effect("motion").unwrap().param("position").unwrap().value, filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(540.0, 960.0)));
+    assert_eq!(it.effect("motion").unwrap().param("anchor").unwrap().value, filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(2880.0, 1440.0)));
     assert_eq!(f64_param(&it, "motion", "scale"), 100.0);
 }
 

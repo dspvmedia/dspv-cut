@@ -1,7 +1,7 @@
 //! The sequence's frame size reaches every effect (`FxCtx::seq_size`): on the CPU path, in the GPU
 //! plan and on adjustment layers, always at full resolution whatever the preview scale.
 //!
-//! No effect reads the size yet, so the tests watch what effect evaluation is handed
+//! These tests watch what effect evaluation is handed
 //! ([`crate::effects::SEEN_SEQ_SIZES`]). Each case uses a frame size no other test uses, so
 //! tests running side by side cannot satisfy each other's check.
 

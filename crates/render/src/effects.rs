@@ -45,7 +45,8 @@ pub struct FxCtx<'a> {
 }
 
 /// Test probe: the sequence sizes that effect evaluation was handed, so a test can see what each
-/// render path puts in [`FxCtx::seq_size`] without any effect reading it yet.
+/// render path puts in [`FxCtx::seq_size`] (360 Reframe reads it; this checks that every path hands
+/// it over).
 #[cfg(test)]
 pub(crate) static SEEN_SEQ_SIZES: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
 
