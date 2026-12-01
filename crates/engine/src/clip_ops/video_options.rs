@@ -274,7 +274,11 @@ pub(super) fn reframe_360(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
             let index = match it.effects.iter().position(|e| e.effect == reframe360::ID) {
-                Some(i) => i,
+                Some(i) => {
+                    // an instance the user switched off would leave the raw 2:1 picture filling the frame
+                    it.effects[i].enabled = true;
+                    i
+                }
                 None => {
                     let def = filmcraft_project::find_effect(reframe360::ID).ok_or_else(|| bad(CMD, "the 360 Reframe effect is not declared"))?;
                     it.effects.push(def.instance());

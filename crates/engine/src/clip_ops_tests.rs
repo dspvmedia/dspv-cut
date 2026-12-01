@@ -1524,6 +1524,7 @@ fn a_second_run_adds_no_second_effect_and_refills_after_a_sequence_resize() {
     s.execute("sequence.settings", json!({"width": 1920, "height": 1080})).unwrap();
     let r = s.execute("clip.reframe360", json!({})).unwrap();
     assert_eq!(reframe_effects(&s, c), 1, "no second effect");
+    assert!(reframe_instance(&s, c).unwrap().enabled, "and the one effect is on");
     assert_eq!(r["clips"][0]["index"], json!(clip(&s, c.0).effects.iter().position(|e| e.effect == "reframe_360").unwrap()));
     assert_eq!(motion_scale(&s, c), 100.0);
     // a sequence taller than the picture needs the one pixel overscale
@@ -1536,6 +1537,30 @@ fn a_second_run_adds_no_second_effect_and_refills_after_a_sequence_resize() {
     let m = it.effect("motion").unwrap();
     assert_eq!(m.param("position").unwrap().value, filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(1080.0, 1920.0)));
     assert_eq!(m.param("anchor").unwrap().value, filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(2880.0, 1440.0)));
+}
+
+/// The first `reframe_360` instance on a clip, or none.
+fn reframe_instance(s: &Session, c: ClipId) -> Option<filmcraft_project::EffectInstance> {
+    clip(s, c.0).effects.iter().find(|e| e.effect == "reframe_360").cloned()
+}
+
+#[test]
+fn an_existing_but_disabled_reframe_is_switched_on_and_keeps_its_values() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    s.execute("clip.reframe360", json!({})).unwrap();
+    s.execute("effects.setParam", json!({"clip": c.0, "effect": "reframe_360", "param": "pan", "value": 40.0})).unwrap();
+    // switch the instance off by hand
+    Arc::make_mut(&mut s.project).sequence_mut(s.state.active_sequence.unwrap()).unwrap().video_tracks[0].items[0]
+        .effects
+        .iter_mut()
+        .filter(|e| e.effect == "reframe_360")
+        .for_each(|e| e.enabled = false);
+    assert!(!reframe_instance(&s, c).unwrap().enabled);
+    s.execute("clip.reframe360", json!({})).unwrap();
+    let e = reframe_instance(&s, c).unwrap();
+    assert!(e.enabled, "running the command again switches the effect back on");
+    assert_eq!(reframe_effects(&s, c), 1, "still one instance");
+    assert_eq!(e.f64_at("pan", Tick::ZERO), 40.0, "its values are untouched");
 }
 
 #[test]
