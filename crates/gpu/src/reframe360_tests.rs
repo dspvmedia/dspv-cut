@@ -3,11 +3,12 @@
 //! Generated pictures only.
 //!
 //! Tolerance: the op's output, read back as f32, must agree with the CPU reference to 5e-4 on every
-//! channel (the bar Scene Grade's own test uses). It is an absolute difference on values in 0..1, a
-//! stricter bar than Scene Grade's relative one. The lookup is trig (`tan`, `atan`, `sin`, `cos`,
-//! `atan2`, `asin`), so this effect cannot meet the generic 1e-4 of `fx_tests`; the test picture is
-//! smooth and seamless for the same reason (a coordinate error of a thousandth of a pixel is then a
-//! thousandth of the picture's slope, not of a black-to-white step).
+//! channel (the bar Scene Grade's own test uses), plus [`POSITION_ALLOWANCE`] of the CPU picture's
+//! local gradient (see there). It is an absolute difference on values in 0..1, a stricter bar than
+//! Scene Grade's relative one. The lookup is trig (`tan`, `atan`, `sin`, `cos`, `atan2`, `asin`), so
+//! this effect cannot meet the generic 1e-4 of `fx_tests`; the test picture is smooth and seamless for
+//! the same reason (a coordinate error of a thousandth of a pixel is then a thousandth of the
+//! picture's slope, not of a black-to-white step).
 
 use super::blend_tests::{device, interior, stats8};
 use super::*;
@@ -96,6 +97,44 @@ fn cpu_image(w: u32, h: u32, px: &[f32]) -> filmcraft_render::Image {
     filmcraft_render::Image { w: w as usize, h: h as usize, px: px.to_vec() }
 }
 
+/// How far off the GPU's sample position may be, as a fraction of one window pixel, before the
+/// comparison fails. Where the CPU picture steps by `g` between neighbouring window pixels, a position
+/// error of this size moves a value by this fraction of `g`.
+///
+/// A flat limit is wrong near the poles. A pixel looking almost straight along the vertical axis
+/// has a ray whose horizontal part is tiny (its distance from the axis, `rho`, can be a few ten
+/// thousandths), and longitude is `atan2` of that tiny horizontal part. A rounding difference in the
+/// ray of about 1e-7 (WGSL leaves the precision of `sin`, `cos`, `atan` and the rest to the GPU, so
+/// another adapter rounds differently) becomes a longitude error of about 1e-7 / `rho`, and the
+/// window pixel's own step in longitude grows by the same 1 / `rho`. The picture changes quickly
+/// across the window there (by tenths of the range per pixel), so the same small share of a pixel
+/// is a large absolute difference. Measured on Metal, the difference times `rho` stays near 1e-7
+/// over three decades of `rho`. Far from a pole the same share of a pixel is a tiny difference and
+/// the flat 5e-4 governs. The allowance is zero where the picture is flat, and a wrong matrix or a
+/// clamped seam still fails, as does a window point off by 0.05 of a pixel near a pole. (The flat
+/// 5e-4 itself cannot see a lookup into the picture that is shifted by less than about 0.2 of a
+/// source pixel: this picture changes by under 3e-3 per pixel.)
+const POSITION_ALLOWANCE: f32 = 0.02;
+
+/// The largest step, in channel `ch` of `img` (`w` pixels wide), from the pixel at `(x, y)` to one of
+/// its four neighbours that lies inside `rect` (`[x0, x1, y0, y1)`, as `Reframe360::rect`). Zero for
+/// a pixel outside `rect`, where both sides are transparent black and there is no picture to measure.
+fn local_gradient(img: &[f32], w: usize, x: usize, y: usize, ch: usize, rect: [usize; 4]) -> f32 {
+    let [x0, x1, y0, y1] = rect;
+    if x < x0 || x >= x1 || y < y0 || y >= y1 {
+        return 0.0;
+    }
+    let at = |xx: usize, yy: usize| img[(yy * w + xx) * 4 + ch];
+    let here = at(x, y);
+    let mut g = 0f32;
+    for (nx, ny, inside) in [(x.wrapping_sub(1), y, x > x0), (x + 1, y, x + 1 < x1), (x, y.wrapping_sub(1), y > y0), (x, y + 1, y + 1 < y1)] {
+        if inside {
+            g = g.max((at(nx, ny) - here).abs());
+        }
+    }
+    g
+}
+
 /// The pixels on the rectangle's edge: inside it the picture is drawn (alpha 1 here), one step
 /// outside it nothing is. Checked on both the GPU and the CPU image.
 fn check_rect_edge(p: &Reframe360, w: usize, img: &[f32], what: &str) {
@@ -136,12 +175,24 @@ fn gpu_matches_cpu() {
             op.apply(&mut cpu);
             let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, ops: vec![op.clone()] }).expect("effect image");
             assert_eq!(gpu.len(), cpu.px.len(), "{label}");
+            let [x0, x1, y0, y1] = p.rect.map(|v| v as usize);
+            let rect = [x0, x1.min(w as usize), y0, y1.min(h as usize)];
             let mut worst = 0f32;
-            for (a, b) in cpu.px.iter().zip(&gpu) {
+            for (i, (a, b)) in cpu.px.iter().zip(&gpu).enumerate() {
                 assert!(b.is_finite(), "{label}: non-finite GPU value");
-                worst = worst.max((a - b).abs());
+                let diff = (a - b).abs();
+                worst = worst.max(diff);
+                if diff > 5e-4 {
+                    // only now is the gradient worth computing: the allowance never goes below 5e-4
+                    let (x, y, ch) = ((i / 4) % w as usize, i / 4 / w as usize, i % 4);
+                    let grad = local_gradient(&cpu.px, w as usize, x, y, ch, rect);
+                    let allowed = 5e-4 + POSITION_ALLOWANCE * grad;
+                    assert!(
+                        diff <= allowed,
+                        "{label}: GPU differs from the CPU by {diff:.2e} at ({x}, {y}) channel {ch} (gradient {grad:.2e}, allowed {allowed:.2e})"
+                    );
+                }
             }
-            assert!(worst < 5e-4, "{label}: GPU differs from the CPU by {worst:.2e}");
             check_rect_edge(p, w as usize, &gpu, &label);
             check_rect_edge(p, w as usize, &cpu.px, &label);
             if worst > worst_all.0 {
@@ -172,9 +223,9 @@ fn ramp_picture(w: u32, h: u32) -> Vec<f32> {
 /// ramp end, differing from the CPU by a large part of the range.
 ///
 /// The picture jumps, so a coordinate that differs by a thousandth of a pixel moves a value by up to a
-/// thousandth of the jump. The comparison therefore allows each pixel 2 % of the CPU result's local
-/// gradient (the largest step to a neighbour in red) on top of the usual 5e-4: a coordinate off by
-/// 0.02 of an output pixel passes, a wrong seam cannot.
+/// thousandth of the jump. The comparison therefore allows each pixel [`POSITION_ALLOWANCE`] (2 %) of
+/// the CPU result's local gradient (the largest step to a neighbour in red) on top of the usual 5e-4:
+/// a coordinate off by 0.02 of an output pixel passes, a wrong seam cannot.
 #[test]
 fn the_seam_wraps_like_the_cpu() {
     let Some((dev, q)) = device() else {
@@ -200,14 +251,12 @@ fn the_seam_wraps_like_the_cpu() {
         for y in y0 + 1..y1 - 1 {
             for x in x0 + 1..x1 - 1 {
                 let here = red(&cpu.px, x, y);
-                let grad = [red(&cpu.px, x - 1, y), red(&cpu.px, x + 1, y), red(&cpu.px, x, y - 1), red(&cpu.px, x, y + 1)]
-                    .iter()
-                    .fold(0f32, |m, v| m.max((v - here).abs()));
+                let grad = local_gradient(&cpu.px, w as usize, x, y, 0, rect);
                 if grad > 0.1 {
                     steep += 1;
                 }
                 let diff = (here - red(&gpu, x, y)).abs();
-                let allowed = 5e-4 + 0.02 * grad;
+                let allowed = 5e-4 + POSITION_ALLOWANCE * grad;
                 assert!(diff <= allowed, "{label}: red at ({x}, {y}) is {} on the GPU and {here} on the CPU (gradient {grad})", red(&gpu, x, y));
                 worst = worst.max(diff);
                 compared += 1;
