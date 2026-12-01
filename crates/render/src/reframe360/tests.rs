@@ -234,10 +234,18 @@ fn fill_scale_covers_the_sequence_and_never_shrinks_the_picture() {
     let layer = (5760, 2880);
     near(fill_scale((1080, 1920), layer) as f32, 1.0, 1e-9, "a vertical reel fits inside the picture's height");
     near(fill_scale((1920, 1080), layer) as f32, 1.0, 1e-9, "so does a landscape one");
-    near(fill_scale((2160, 3840), layer) as f32, 4.0 / 3.0, 1e-6, "a 4K reel is larger than the picture's height");
+    near(fill_scale((2160, 3840), layer) as f32, 3840.0 / 2879.0, 1e-6, "a 4K reel overscales by one pixel of the picture's height");
     near(fill_scale((3440, 1440), layer) as f32, 1.0, 1e-9, "a wide frame fits");
+    assert_eq!(fill_scale((5760, 2880), layer), 1.0, "sides equal to the picture's are exactly 100 %");
+    assert_eq!(fill_scale((5760, 100), layer), 1.0);
+    assert_eq!(fill_scale((100, 2880), layer), 1.0);
     assert_eq!(fill_scale((0, 0), layer), 1.0);
+    for bad in [(0, 0), (1, 1), (0, 5), (5, 0), (1, 2880), (5760, 1)] {
+        let s = fill_scale((4000, 4000), bad);
+        assert!(s.is_finite() && s >= 1.0, "{bad:?}: {s}");
+    }
     assert_eq!(fill_scale((1080, 1920), (0, 0)), 1.0, "no picture, no scale");
+    assert_eq!(fill_scale((1080, 1920), (1, 1)), 1.0, "a one pixel picture cannot be overscaled");
 }
 
 #[test]
@@ -254,18 +262,7 @@ fn sequences_are_filled_edge_to_edge_on_a_5760_by_2880_picture() {
         apply(&mut layer, &p);
         let frame = with_motion(&layer, seq, s);
         let lowest = min_alpha(&frame);
-        // The one picture whose window uses the whole height of the layer (2160 x 3840, Motion 133.3 %):
-        // the top and bottom rows of the frame sit 0.375 of a pixel inside the layer's edge, and the
-        // engine's bilinear resample treats what lies beyond the layer as transparent, so those two rows
-        // come out 7/8 opaque. The 2 px margin cannot help there: the layer has nothing more to draw.
-        // Every other frame is opaque to the last pixel.
-        if seq == (2160, 3840) {
-            assert!(lowest > 0.874, "{seq:?}: the rim is no worse than 7/8 opaque ({lowest})");
-            let inner = Image { w: frame.w, h: frame.h - 2, px: frame.px[frame.w * 4..frame.px.len() - frame.w * 4].to_vec() };
-            assert!(min_alpha(&inner) > 0.9999, "{seq:?}: apart from the top and bottom rows the frame is opaque ({})", min_alpha(&inner));
-        } else {
-            assert!(lowest > 0.9999, "{seq:?}: every pixel of the frame is opaque, edges included ({lowest})");
-        }
+        assert!(lowest > 0.9999, "{seq:?}: every pixel of the frame is opaque, edges included ({lowest})");
         for (name, at) in [("left", (0, seq.1 as usize / 2)), ("right", (seq.0 as usize - 1, seq.1 as usize / 2))] {
             assert!(px(&frame, at.0, at.1)[3] > 0.9999, "{seq:?}: the {name} edge is opaque");
         }

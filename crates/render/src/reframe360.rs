@@ -5,8 +5,11 @@
 //! latitude 90 to -90 degrees, longitude 0 and latitude 0 in the middle. The effect draws a window
 //! the size of the *sequence* frame, in the clip's own pixels, centred, and leaves the rest of the
 //! layer transparent. The clip's Motion is then set to [`fill_scale`], the scale at which that window
-//! exactly covers the sequence (100 % unless the sequence is larger than the picture), so the
-//! picture is resampled once and only the sequence's worth of pixels is computed.
+//! covers the sequence (100 % unless the sequence is larger than the picture), so the picture is
+//! resampled once and only the sequence's worth of pixels is computed. When the sequence is larger
+//! than the picture the scale is one picture pixel more than an exact fit: with an exact fit the
+//! frame's edge rows would sit half a pixel inside the picture's edge, where the compositor's resample
+//! blends in transparency from outside it and leaves them partly see-through.
 //!
 //! For a pixel at `(dx, dy)` from the window's centre (x right, y down):
 //!
@@ -100,14 +103,13 @@ impl Reframe360 {
     }
 }
 
-/// The Motion scale (1.0 = 100 %) at which the window exactly covers the sequence:
-/// `max(1, seq_w / layer_w, seq_h / layer_h)`. `layer_full` is the clip's picture at full
-/// resolution. It is 1 for an unknown (zero) picture size.
+/// The Motion scale (1.0 = 100 %) at which the window covers the sequence: the larger of the two
+/// axes' scales, where an axis needs `seq / (layer - 1)` if the sequence side is larger than the
+/// picture's and 1 otherwise. `layer_full` is the clip's picture at full resolution; a side of 0
+/// or 1 pixel cannot be overscaled and counts as 1.
 pub fn fill_scale(seq: (u32, u32), layer_full: (u32, u32)) -> f64 {
-    if layer_full.0 == 0 || layer_full.1 == 0 {
-        return 1.0;
-    }
-    (f64::from(seq.0) / f64::from(layer_full.0)).max(f64::from(seq.1) / f64::from(layer_full.1)).max(1.0)
+    let axis = |seq: u32, layer: u32| if seq > layer && layer > 1 { f64::from(seq) / f64::from(layer - 1) } else { 1.0 };
+    axis(seq.0, layer_full.0).max(axis(seq.1, layer_full.1))
 }
 
 /// Evaluate the effect for a `w` x `h` working picture. Nothing in it is trusted: a project file
