@@ -29,6 +29,7 @@ fn neutral_cx(peak: Option<f32>) -> FxCtx<'static> {
         frame_rate: 24.0,
         working: filmcraft_color::WorkingSpace::Rec709,
         scene_peak_nits: peak,
+        seq_size: (0, 0),
     }
 }
 

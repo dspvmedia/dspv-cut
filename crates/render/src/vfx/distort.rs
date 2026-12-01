@@ -252,6 +252,7 @@ pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             frame_rate: cx.frame_rate,
             working: cx.working,
             scene_peak_nits: cx.scene_peak_nits,
+            seq_size: cx.seq_size,
         };
         let anchor = crate::effects::point(e, "anchor", &cx2, im);
         let pos = crate::effects::point(e, "position", &cx2, im);

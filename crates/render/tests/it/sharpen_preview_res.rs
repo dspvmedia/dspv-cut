@@ -21,6 +21,7 @@ fn cx(px_scale: f32) -> FxCtx<'static> {
         frame_rate: 24.0,
         working: filmcraft_color::WorkingSpace::Rec709,
         scene_peak_nits: None,
+        seq_size: (0, 0),
     }
 }
 

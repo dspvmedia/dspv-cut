@@ -22,6 +22,7 @@ fn cx(working: WorkingSpace) -> FxCtx<'static> {
         frame_rate: 24.0,
         working,
         scene_peak_nits: None,
+        seq_size: (0, 0),
     }
 }
 

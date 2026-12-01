@@ -231,6 +231,7 @@ pub fn thumbnail(preset: &LumetriPreset, w: usize, h: usize) -> Image {
         frame_rate: 24.0,
         working: filmcraft_color::WorkingSpace::Rec709,
         scene_peak_nits: None,
+        seq_size: (0, 0),
     };
     apply(&mut img, &preset.instance(), &cx);
     img

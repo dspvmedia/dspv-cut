@@ -209,6 +209,7 @@ fn an_old_scene_grade_takes_the_lens_falloff() {
             frame_rate: 24.0,
             working: filmcraft_color::WorkingSpace::Rec709,
             scene_peak_nits: None,
+            seq_size: (0, 0),
         };
         filmcraft_render::scene_grade::eval(&e, &cx).falloff
     };
