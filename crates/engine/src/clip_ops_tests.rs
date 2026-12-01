@@ -1808,3 +1808,38 @@ fn reframe_360_fills_every_pixel_when_the_sequence_is_taller_or_wider_than_the_p
         }
     }
 }
+
+/// KNOWN LIMITATION, pinned so a later change is deliberate and not wanted behaviour: an effect added
+/// after 360 Reframe works on the whole 2:1 layer, not on the view. A blur wider than the 2 px margin
+/// pulls the transparent rest of the layer into the frame edge, so the frame's edge is partly
+/// see-through (measured: alpha 0.5946 on the left and right edge columns for Gaussian Blur 20 on a
+/// 270 x 480 frame over a 960 x 480 picture, 1.0 in the middle). The follow-up, handing later effects a
+/// view-sized layer, is not built.
+#[test]
+fn an_effect_after_360_reframe_works_on_the_whole_picture_and_dims_the_frame_edge() {
+    use filmcraft_media::MediaSource;
+    let (mut s, c, item) = reframe_session((270, 480), (960, 480));
+    let g = filmcraft_media::generators::GeneratorSource::new(filmcraft_media::Generator::BlackVideo, 960, 480, filmcraft_time::FrameRate::FPS_24, Tick(1));
+    let rec = Arc::new(Recording { info: g.info().clone(), scales: Default::default() });
+    let provider = move |i: ItemId| -> Option<filmcraft_media::SharedSource> { (i == item).then(|| rec.clone() as filmcraft_media::SharedSource) };
+    s.execute("clip.reframe360", json!({})).unwrap();
+    let sid = s.state.active_sequence.unwrap();
+    let edge = |s: &Session| {
+        let img = filmcraft_render::render_sequence(&s.project, sid, Tick::ZERO, Default::default(), &provider);
+        let a = |x: usize, y: usize| img.px[(y * img.w + x) * 4 + 3];
+        // the left edge column, the right edge column, and the middle of the frame
+        let rows = (img.h / 2, img.h / 4, 3 * img.h / 4);
+        (a(0, rows.0).min(a(0, rows.1)).min(a(0, rows.2)), a(img.w - 1, rows.0).min(a(img.w - 1, rows.1)), a(img.w / 2, img.h / 2))
+    };
+    let (l, r, mid) = edge(&s);
+    assert!(l > 0.999 && r > 0.999 && mid > 0.999, "without the blur the frame is opaque: {l} {r} {mid}");
+    s.execute("effects.apply", json!({"clips": [c.0], "effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": c.0, "effect": "gaussian_blur", "param": "blurriness", "value": 20.0})).unwrap();
+    let it = clip(&s, c.0);
+    let order: Vec<&str> = it.effects.iter().map(|e| e.effect.as_str()).collect();
+    let (ri, bi) = (order.iter().position(|e| *e == "reframe_360").unwrap(), order.iter().position(|e| *e == "gaussian_blur").unwrap());
+    assert!(bi > ri, "the blur lands after the reframe: {order:?}");
+    let (l, r, mid) = edge(&s);
+    assert!(l < 0.999 && r < 0.999, "the blur leaks transparency into the frame edge: left {l}, right {r}");
+    assert!(mid > 0.999, "the middle of the frame stays opaque: {mid}");
+}

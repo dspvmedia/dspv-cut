@@ -33,6 +33,13 @@
 //! * A picture that is not 2:1 (within one per cent) is left untouched, and so is anything with a
 //!   non-finite number in it. Field of View is clamped to 30 to 150 degrees.
 //!
+//! **Effects after 360 Reframe** work on the whole 2:1 layer, not on the view. Colour-only effects
+//! are fine. Effects that depend on position or spread pixels (a vignette, a blur, a sharpen) act
+//! on the whole 360 picture: a vignette is sized and centred on it and falls mostly outside the
+//! view, and a blur wider than the 2 px margin pulls the transparent rest of the layer into the
+//! frame edge. Put them before 360 Reframe, or wait for the follow-up (known, not built): handing
+//! later effects a layer the size of the view.
+//!
 //! [`eval`] turns the parameters into a [`Reframe360`] of plain numbers (the same ones a GPU op
 //! would be given); [`apply`] is the CPU reference. The per-pixel maths is `f32`.
 
