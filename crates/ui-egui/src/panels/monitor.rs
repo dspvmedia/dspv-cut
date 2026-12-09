@@ -190,6 +190,18 @@ fn draw_picture(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &cr
     }
 }
 
+/// The Program monitor's overlays on its picture. DSPV: while 360 Reframe is the selected effect its
+/// aim overlay owns the picture, and the others stay out of its way for that frame.
+fn program_overlays(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, frame_size: (u32, u32)) {
+    if crate::panels::reframe_aim::monitor_overlay(app, ui, pic, frame_size) {
+        return;
+    }
+    crate::panels::graphics::monitor_overlay(app, ui, pic, frame_size);
+    crate::panels::masks::monitor_overlay(app, ui, pic, frame_size);
+    crate::panels::motion_path::monitor_overlay(app, ui, pic, frame_size);
+    crate::panels::transform_handles::monitor_overlay(app, ui, pic, frame_size);
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which) {
     let t = app.tokens;
     let ctx = ui.ctx().clone();
@@ -364,10 +376,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         if app.ui.eyedropper.is_some() {
             eyedropper(app, ui, &pic_resp, pic, target, rate, time);
         } else {
-            crate::panels::graphics::monitor_overlay(app, ui, pic, frame_size);
-            crate::panels::masks::monitor_overlay(app, ui, pic, frame_size);
-            crate::panels::motion_path::monitor_overlay(app, ui, pic, frame_size);
-            crate::panels::transform_handles::monitor_overlay(app, ui, pic, frame_size);
+            program_overlays(app, ui, pic, frame_size);
         }
     }
     if show_picture {

@@ -361,6 +361,13 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   roll, then tilt, then pan: `R = Ry(pan) * Rx(tilt) * Rz(roll)`; positive Pan looks right and
   positive Tilt looks up. Pixel aspect ratio is ignored, so in a sequence with non-square pixels
   the view does not fill the frame.
+  **Aiming by dragging.** While 360 Reframe is the selected effect (enabled, Selection tool, playhead
+  in the clip, picture 2:1), a drag on the Program monitor aims the view (`ui-egui/src/panels/reframe_aim.rs`,
+  maths in `render::reframe360::aim`): the picture follows the pointer, Option-drag rolls, Shift holds one
+  axis. The pointer goes back through the clip's Motion matrix into the view window's pixels, so a clip
+  whose Motion was changed by hand still follows it. The writes are `effects.setParam` with one `merge`
+  key, so a drag is one undo step, and a parameter with keyframes is keyed at the playhead. While it is
+  active the graphics, mask, motion path and transform overlays are not drawn.
   **Known limitation: effects after 360 Reframe.** The effect leaves a 2:1 layer with the view in
   its middle, and every effect after it works on that whole layer, not on the view. Colour-only
   effects are fine. Effects that depend on position or spread pixels (a vignette is sized and

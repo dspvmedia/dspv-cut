@@ -123,7 +123,8 @@ fn quad_of(m: &Affine, size: (u32, u32)) -> [Pos2; 4] {
     [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| sp(m, Vec2::new(x, y)))
 }
 
-fn inside(quad: &[Pos2; 4], p: Pos2) -> bool {
+// DSPV: shared with `reframe_aim`.
+pub(crate) fn inside(quad: &[Pos2; 4], p: Pos2) -> bool {
     let sides = quad.iter().zip(quad.iter().cycle().skip(1)).map(|(a, b)| (*b - *a).x * (p - *a).y - (*b - *a).y * (p - *a).x);
     let (mut pos, mut neg) = (false, false);
     for s in sides {
@@ -195,7 +196,8 @@ fn placement(app: &FilmcraftApp, it: &TrackItem, e: &EffectInstance, mt: Tick, p
 
 /// The selected effect (its clip and index), its clip and its definition, while it is an enabled
 /// effect of a selected clip under the playhead.
-fn selected_effect(app: &FilmcraftApp) -> Option<(Target, &TrackItem, &EffectInstance, &'static EffectDef)> {
+// DSPV: shared with `reframe_aim`, which asks for 360 Reframe.
+pub(crate) fn selected_effect(app: &FilmcraftApp) -> Option<(Target, &TrackItem, &EffectInstance, &'static EffectDef)> {
     let sel = app.session.state.selected_effect.as_ref()?;
     if !app.session.state.selection.contains(&sel.clip) {
         return None;

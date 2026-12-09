@@ -39,6 +39,8 @@ pub mod project;
 pub mod project_dialogs;
 pub mod project_views;
 pub mod reference;
+// DSPV: aiming a 360 Reframe view by dragging in the Program monitor.
+pub mod reframe_aim;
 pub mod remix;
 pub mod scopes;
 pub mod sequence_settings;
