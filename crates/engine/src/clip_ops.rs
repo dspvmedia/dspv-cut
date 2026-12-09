@@ -249,7 +249,16 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         ),
         spec("clip.fitToFrame", "Fit to frame", &["Clip", "Video Options"], None, r#"{"clips":[id]?}"#, has_selection, |s, p| fit_fill(s, p, false)),
         spec("clip.fillFrame", "Fill frame", &["Clip", "Video Options"], None, r#"{"clips":[id]?}"#, has_selection, |s, p| fit_fill(s, p, true)),
-        spec("clip.reframe360", "360 Reframe", &["Clip", "Video Options"], None, r#"{"clips":[id]?}"#, has_selection, reframe_360),
+        spec(
+            "clip.reframe360",
+            "360 Reframe",
+            &["Clip", "Video Options"],
+            None,
+            // DSPV: selects the effect on the last clip it changed (undo drops the selection with the effect)
+            r#"{"clips":[id]?} -> {"clips":[{"clip":id,"index":n,"scale":pct}],"skipped":[id],"selected":{"clip":id,"index":n}}; selects the clip's 360 Reframe effect"#,
+            has_selection,
+            reframe_360,
+        ),
         spec("clip.breakoutToMono", "Breakout to Mono", &["Clip", "Audio Options"], None, r#"{"items":[id]?}"#, has_audio_items, breakout_to_mono),
         spec("clip.extractAudio", "Extract Audio", &["Clip", "Audio Options"], None, r#"{"items":[id]?,"dir":str?}"#, has_extractable, extract_audio),
         spec("clip.replaceFromSource", "From Source Monitor", &["Clip", "Replace With Clip"], None, r#"{"clips":[id]?}"#, can_replace_from_source, |s, p| {

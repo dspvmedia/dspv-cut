@@ -526,6 +526,18 @@ fn clip_under(app: &FilmcraftApp, pic: Rect, frame: (u32, u32), p: Pos2) -> Opti
     })
 }
 
+/// DSPV: the index of the first enabled 360 Reframe effect of `clip` when the aim overlay can work on
+/// it (its picture is 2:1), which is what a double-click on the picture selects instead of Motion. A
+/// disabled instance does not count, and a clip whose picture is not 2:1 gets Motion as before.
+fn reframe_to_select(app: &FilmcraftApp, clip: ClipId) -> Option<usize> {
+    let (_, it) = app.session.active_sequence()?.find_item(clip)?;
+    let (w, h) = filmcraft_render::source_size(&app.session.project, it.item)?;
+    if !filmcraft_render::reframe360::is_equirect(w, h) {
+        return None;
+    }
+    it.effects.iter().position(|e| e.enabled && e.effect == filmcraft_render::reframe360::ID)
+}
+
 /// The selected effect's box (or Corner Pin's corners) on the Program monitor picture `pic`, and
 /// double-clicking a clip's picture to select its Motion.
 pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, frame: (u32, u32)) {
@@ -613,7 +625,9 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
         if !app.session.state.selection.contains(&clip) {
             actions.push(("timeline.select".into(), json!({"clips": [clip.0]})));
         }
-        actions.push(("effects.select".into(), json!({"clip": clip.0, "effect": "motion"})));
+        // DSPV: a 360 clip with its 360 Reframe on gets that effect selected (the aim overlay), not Motion
+        let effect = reframe_to_select(app, clip).map_or_else(|| json!("motion"), |i| json!(i));
+        actions.push(("effects.select".into(), json!({"clip": clip.0, "effect": effect})));
     }
     crate::panels::effect_controls::run(app, ui.ctx(), actions);
 }

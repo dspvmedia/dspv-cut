@@ -584,3 +584,107 @@ fn with_the_eyedropper_armed_the_wheel_over_the_view_window_still_zooms_the_moni
     assert!(d.zoom().as_f64().is_some(), "the monitor zoomed: {}", d.zoom());
     assert_eq!(d.num("fov"), 90.0, "Field of View is untouched");
 }
+
+// ---- getting to the overlay in one step: the command and a double-click select 360 Reframe ----
+
+impl Driver {
+    /// The effect selected in Effect Controls: its clip, id and instance.
+    fn selected(&self) -> Option<(u64, String, usize)> {
+        let s = self.harness.state().session.state.selected_effect.as_ref()?;
+        Some((s.clip.0, s.effect.clone(), s.instance))
+    }
+    /// A double click on the Program picture, `fx` and `fy` of the way across and down it.
+    fn double_click_picture(&mut self, fx: f64, fy: f64) {
+        let r = self.rect("program.picture");
+        let at = egui::pos2((r[0] + r[2] * fx) as f32, (r[1] + r[3] * fy) as f32);
+        // the pointer is over the picture for a few frames first, as a hand's would be
+        self.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+        self.frames(4);
+        self.ok("ui.click", json!({"x": at.x, "y": at.y, "count": 2}));
+        // half a second on, so that nothing after it is counted as part of the double click
+        self.frames(33);
+    }
+}
+
+#[test]
+fn the_command_alone_turns_the_overlay_on() {
+    let mut d = Driver::reel(PICTURE, false);
+    assert!(d.selected().is_none() && d.find(AREA).is_none(), "nothing selected, no overlay");
+    let r = d.exec("clip.reframe360", json!({}));
+    d.frames(3);
+    assert_eq!(r["selected"], json!({"clip": d.clip, "index": r["clips"][0]["index"]}));
+    assert_eq!(d.selected(), Some((d.clip, "reframe_360".into(), 0)));
+    assert!(d.find(AREA).is_some(), "the aim area is there with no further action");
+}
+
+#[test]
+fn double_clicking_a_clip_with_360_reframe_selects_it_not_motion() {
+    // a 2:1 clip with the effect on, nothing selected
+    let mut d = Driver::reel(PICTURE, true);
+    d.exec("effects.select", json!({"none": true}));
+    assert!(d.find(AREA).is_none());
+    d.double_click_picture(0.5, 0.5);
+    assert_eq!(d.selected(), Some((d.clip, "reframe_360".into(), 0)), "360 Reframe, not Motion");
+    assert!(d.find(AREA).is_some(), "and the overlay is on");
+}
+
+#[test]
+fn double_clicking_a_clip_without_360_reframe_still_selects_motion() {
+    // the same picture without the effect: Motion, as before, with its box
+    let mut n = Driver::reel(PICTURE, false);
+    // (the clip sits at the top of the reel frame: its Motion was set before the sequence was resized)
+    n.double_click_picture(0.5, 0.2);
+    assert_eq!(n.selected(), Some((n.clip, "motion".into(), 0)));
+    assert!(n.find(AREA).is_none());
+    n.rect("program.transform.anchor");
+}
+
+#[test]
+fn double_clicking_a_clip_that_is_not_2_to_1_selects_motion() {
+    // a picture that is not 2:1 cannot carry the overlay, even with the effect put on by hand
+    let mut f = Driver::reel((1920, 1080), false);
+    f.exec("effects.apply", json!({"clips": [f.clip], "effect": "reframe_360"}));
+    assert_eq!(
+        f.harness.state().session.active_sequence().unwrap().find_item(ClipId(f.clip)).unwrap().1.effects.iter().filter(|e| e.effect == "reframe_360").count(),
+        1
+    );
+    f.double_click_picture(0.5, 0.5);
+    assert_eq!(f.selected(), Some((f.clip, "motion".into(), 0)));
+}
+
+#[test]
+fn a_disabled_360_reframe_does_not_attract_the_double_click() {
+    let mut d = Driver::reel(PICTURE, true);
+    d.exec("effects.toggleEnabled", json!({"clip": d.clip, "index": d.fx}));
+    d.exec("effects.select", json!({"none": true}));
+    assert!(!d.harness.state().session.active_sequence().unwrap().find_item(ClipId(d.clip)).unwrap().1.effects[d.fx].enabled);
+    d.double_click_picture(0.5, 0.5);
+    assert_eq!(d.selected(), Some((d.clip, "motion".into(), 0)));
+    assert!(d.find(AREA).is_none());
+}
+
+#[test]
+fn a_double_click_while_aiming_changes_nothing_and_keeps_360_reframe_selected() {
+    let mut d = Driver::reel(PICTURE, true);
+    d.set("pan", 20.0);
+    let (undo, aim) = (d.undo_len(), d.aim());
+    d.double_click_picture(0.5, 0.5);
+    d.double_click_picture(0.3, 0.6);
+    assert_eq!(d.selected(), Some((d.clip, "reframe_360".into(), 0)));
+    assert!(d.find(AREA).is_some(), "the overlay stays on");
+    assert_eq!(d.undo_len(), undo, "no edit, no undo step");
+    assert_eq!(d.aim().pan, aim.pan);
+    assert_eq!(d.aim().tilt, aim.tilt);
+}
+
+#[test]
+fn selecting_motion_in_effect_controls_while_aiming_turns_the_overlay_off_and_brings_the_motion_box_back() {
+    let mut d = Driver::reel(PICTURE, true);
+    assert!(d.find(AREA).is_some());
+    assert!(d.find("program.transform.anchor").is_none(), "no Motion box under the overlay");
+    d.ok("ui.click", json!({"id": "effectControls.effect.motion"}));
+    d.frames(4);
+    assert_eq!(d.selected(), Some((d.clip, "motion".into(), 0)));
+    assert!(d.find(AREA).is_none(), "the aim overlay is off");
+    d.rect("program.transform.anchor");
+}
