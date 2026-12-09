@@ -357,17 +357,72 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   effect back on if it was off and refits the clip after the sequence has been resized. The
   command skips clips that are not 2:1 (`reframe360::is_equirect`, within one per cent, the same
   test the effect uses), clips with no Motion and clips with no known picture size, and lists them
-  under `skipped`; if every clip is skipped it is an error and nothing changes. The rotation is
+  under `skipped`; if every clip is skipped it is an error and nothing changes. DSPV: the answer is
+  `{"clips": [{"clip", "index", "scale"}], "skipped": [...], "selected": {"clip", "index"}}`; `selected`
+  is the 360 Reframe of the last clip changed, which the command also selects (in the same undo step;
+  the selection is editor state and undo drops it if the effect goes), so the aim overlay is on. The rotation is
   roll, then tilt, then pan: `R = Ry(pan) * Rx(tilt) * Rz(roll)`; positive Pan looks right and
   positive Tilt looks up. Pixel aspect ratio is ignored, so in a sequence with non-square pixels
   the view does not fill the frame.
-  **Aiming by dragging.** While 360 Reframe is the selected effect (enabled, Selection tool, playhead
-  in the clip, picture 2:1), a drag on the Program monitor aims the view (`ui-egui/src/panels/reframe_aim.rs`,
-  maths in `render::reframe360::aim`): the picture follows the pointer, Option-drag rolls, Shift holds one
-  axis. The pointer goes back through the clip's Motion matrix into the view window's pixels, so a clip
-  whose Motion was changed by hand still follows it. The writes are `effects.setParam` with one `merge`
-  key, so a drag is one undo step, and a parameter with keyframes is keyed at the playhead. While it is
-  active the graphics, mask, motion path and transform overlays are not drawn.
+  **Aiming in the Program monitor.** DSPV: you can aim the view by dragging on the Program monitor
+  instead of typing Pan, Tilt, Roll and Field of View. The overlay is `ui-egui/src/panels/reframe_aim.rs`;
+  the pointer maths is `render::reframe360::aim` (`drag_aim`, `drag_roll`, `wheel_fov`).
+  - *When it is on.* All of these hold: 360 Reframe is the selected effect in Effect Controls and is
+    enabled; its clip is selected in the timeline and the playhead is inside it; the clip's picture is
+    2:1; the Selection tool is active; no mask pen or graphics edit is in progress; this is the Program
+    monitor showing its picture; and the eyedropper is not armed. Anything else and the monitor works as
+    before. While it is on, the graphics, mask, motion path and transform overlays are not drawn, and the
+    view window (the part of the picture the effect shows) is the area that takes the pointer.
+  - *How to get in.* Run `clip.reframe360`: it selects the 360 Reframe it added or found, so the overlay
+    is on at once (the answer carries `selected`, `{"clip", "index"}`; with no clip changed there is no
+    `selected`). Or double-click a clip's picture on the monitor: a 2:1 clip with an enabled 360 Reframe
+    selects that effect, any other clip selects Motion as before (`transform_handles.rs`,
+    `reframe_to_select`).
+  - *How to get back to the Motion box.* Select Motion in Effect Controls. The overlay is on only while
+    360 Reframe is the selected effect.
+  - *Gestures.* A drag aims Pan and Tilt. Option-drag changes Roll only, by the angle the pointer sweeps
+    around the middle of the view window (clockwise turns the picture clockwise); Option is read when the
+    drag starts. Shift held during a drag keeps only the axis (Pan or Tilt) that has moved more from the
+    start; letting go of Shift gives the other back. The plain mouse wheel over the view window changes
+    Field of View by 4 per cent a notch (wheel up zooms in, a smaller angle), kept to 30 to 150. The
+    pointer shows a grab hand over the view window and a closed hand while dragging, and a small readout
+    beside the pointer shows Pan, Tilt, Roll and Field of View to one decimal, with a key mark on a
+    parameter that has keyframes and that the drag is writing. A click without a drag does nothing.
+  - *Direction.* The picture follows the pointer: drag right and the scene moves right, so Pan goes
+    down; drag down and Tilt goes up. The maths is exact, not a small-angle guess: the scene point under
+    the press is found with the effect's own lens and stays under the pointer. Every frame's values are
+    worked from where the drag started, not from the frame before. The pointer is taken back through the
+    clip's Motion matrix, so a clip whose Motion was changed by hand still follows it.
+  - *Limits of a drag.* Tilt stops at straight up and straight down (90 and -90), so a drag cannot turn
+    the view over; typed values and keyframes are not held to that. Pan is not wrapped: it can pass 180
+    and keeps counting. Roll follows the short way round the middle from the press, so one drag cannot
+    sweep Roll past half a turn (180 degrees) from where it started; let go and drag again to go on.
+    A press on a point outside the view window (or when the Motion matrix cannot be reversed) starts
+    nothing.
+  - *Undo.* One drag is one undo step, whichever parameters it changes (merge key `programReframe`). A
+    run of wheel notches is one step (merge key `programReframeFov`): a notch more than half a second
+    after the last one that changed anything starts a new step. A notch at 30 or 150 changes nothing, so
+    it writes nothing, adds no step and does not restart that half second. A wheel turned in the middle
+    of a drag is its own step, not part of the drag's.
+  - *Keying.* Values go through `effects.setParam` at the playhead. A parameter that has keyframes gets a
+    keyframe there; a still parameter changes for the whole clip. This is decided per parameter, so a drag
+    can key Pan and change a still Tilt in the same step.
+  - *Who gets the wheel.* A plain wheel (no pinch, no Cmd, Option or Shift) over the view window itself,
+    not just its bounding box and not past the edge of the monitor, is Field of View's. Pinch, Cmd-wheel,
+    Option-wheel, Shift-wheel, the wheel anywhere else on the monitor and the wheel while the eyedropper
+    is armed keep the monitor zoom. The overlay decides once per frame (`AimFrame`) and hands the
+    answer to the monitor's zoom input, so the two cannot both act on one wheel turn.
+  - *A press during playback* stops playback first, then the drag aims the frame that is showing.
+  - *Known limits.* The overlay needs the clip selected in the timeline, so `clip.reframe360` with a
+    `clips` list that is not the selection does not turn it on for clips that are not selected. It
+    edits only the selected effect instance, so a second 360 Reframe on the same clip is edited when it
+    is the selected one. There is no keyboard way to aim; type the values in Effect Controls.
+  - *Where the code and tests are.* Overlay: `crates/ui-egui/src/panels/reframe_aim.rs`; wiring:
+    `monitor.rs` (`aim_for`, `program_overlays`), `monitor_view.rs` (`zoom_pan_input`) and
+    `transform_handles.rs`; command: `crates/engine/src/clip_ops/video_options.rs`. Tests: the pointer
+    maths in `crates/render/src/reframe360/aim/tests.rs`; the headless app in
+    `crates/ui-egui/tests/it/reframe_aim_ui.rs`; the `selected` answer in the 360 Reframe tests of
+    `crates/engine/src/clip_ops_tests.rs`.
   **Known limitation: effects after 360 Reframe.** The effect leaves a 2:1 layer with the view in
   its middle, and every effect after it works on that whole layer, not on the view. Colour-only
   effects are fine. Effects that depend on position or spread pixels (a vignette is sized and
