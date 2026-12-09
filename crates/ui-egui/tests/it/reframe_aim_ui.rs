@@ -811,3 +811,46 @@ fn with_two_clips_selected_a_drag_edits_only_the_selected_instance_clip() {
     assert!(pan_of(&d, first, d.fx) < -1.0, "the selected instance moved: {}", pan_of(&d, first, d.fx));
     assert_eq!(pan_of(&d, second, second_fx), 0.0, "the other clip's Pan is left alone");
 }
+
+#[test]
+fn a_drag_cut_short_by_the_eyedropper_does_not_lock_the_wheel_afterwards() {
+    let mut d = Driver::reel(PICTURE, true);
+    let mid = d.mid();
+    let at = |dx: f32| egui::pos2(mid.0 as f32 + dx, mid.1 as f32);
+    let none = egui::Modifiers::NONE;
+    d.feed(vec![egui::Event::PointerMoved(at(0.0)), left(at(0.0), true, none), egui::Event::PointerMoved(at(10.0)), egui::Event::PointerMoved(at(30.0))]);
+    // the eyedropper takes the picture mid-drag; the button is let go while it is armed
+    d.harness.state_mut().ui.eyedropper = Some(filmcraft_ui_egui::state::Eyedropper { clip: d.clip, effect: d.fx, param: "fov".into(), mask: None });
+    d.frames(2);
+    d.feed(vec![left(at(30.0), false, none)]);
+    d.harness.state_mut().ui.eyedropper = None;
+    d.frames(3);
+    let pan = d.num("pan");
+    let undo = d.undo_len();
+    d.wheel(mid, 40.0, json!({}));
+    assert!(d.num("fov") < 90.0, "the wheel changes Field of View again: {}", d.num("fov"));
+    assert!(d.zoom().is_null(), "the monitor did not zoom");
+    assert_eq!(d.undo_len(), undo + 1, "one undo step");
+    // and a fresh drag works
+    d.plain(mid, (60.0, 0.0));
+    assert!(d.num("pan") < pan - 1.0, "a new drag aims: {} vs {pan}", d.num("pan"));
+}
+
+#[test]
+fn a_wheel_notch_in_the_frame_playback_ends_a_drag_writes_nothing() {
+    let mut d = Driver::reel(PICTURE, true);
+    let mid = d.mid();
+    let at = |dx: f32| egui::pos2(mid.0 as f32 + dx, mid.1 as f32);
+    let none = egui::Modifiers::NONE;
+    d.feed(vec![egui::Event::PointerMoved(at(0.0)), left(at(0.0), true, none), egui::Event::PointerMoved(at(10.0)), egui::Event::PointerMoved(at(30.0))]);
+    // playback turns on and a notch arrives in the same frame
+    d.harness.state_mut().playback.playing = true;
+    d.feed(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Wheel,
+        delta: egui::vec2(0.0, 40.0),
+        modifiers: none,
+        phase: egui::TouchPhase::Move,
+    }]);
+    assert_eq!(d.num("fov"), 90.0, "no Field of View write in the frame the drag ended");
+}

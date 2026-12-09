@@ -383,8 +383,9 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   - *Gestures.* A drag aims Pan and Tilt. Option-drag changes Roll only, by the angle the pointer sweeps
     around the middle of the view window (clockwise turns the picture clockwise); Option is read when the
     drag starts. Shift held during a drag keeps only the axis (Pan or Tilt) that has moved more from the
-    start; letting go of Shift gives the other back. The plain mouse wheel over the view window changes
-    Field of View by 4 per cent a notch (wheel up zooms in, a smaller angle), kept to 30 to 150. The
+    start; letting go of Shift gives the other back. Shift keys only the moving axis: the held axis is not
+    written, so an animated Pan or Tilt gets no keyframe on it (unless an earlier frame of the same drag wrote it).
+    The plain mouse wheel over the view window changes Field of View by 4 per cent a notch (wheel up zooms in, a smaller angle), kept to 30 to 150. The
     pointer shows a grab hand over the view window and a closed hand while dragging, and a small readout
     beside the pointer shows Pan, Tilt, Roll and Field of View to one decimal, with a key mark on a
     parameter that has keyframes and that the drag is writing. A click without a drag does nothing.
@@ -400,7 +401,8 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
     A press on a point outside the view window (or when the Motion matrix cannot be reversed) starts
     nothing. A single drag that circles close to straight up or straight down can make Pan jump by a
     full turn. A still picture looks the same, but an animated Pan would interpolate the long way
-    round. Playback started during a drag ends the drag: press again to aim.
+    round. Playback started during a drag ends the drag: press again to aim. A drag the overlay stops seeing
+    (the eyedropper takes the picture, say) is dropped, so it cannot hold the wheel.
   - *Undo.* One drag is one undo step, whichever parameters it changes (merge key `programReframe`). A
     run of wheel notches is one step (merge key `programReframeFov`): a notch more than half a second
     after the last one that changed anything starts a new step. A notch at 30 or 150 changes nothing, so
@@ -416,8 +418,6 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
     is armed keep the monitor zoom. The overlay decides once per frame (`AimFrame`) and hands the
     answer to the monitor's zoom input, so the two cannot both act on one wheel turn.
   - *A press during playback* stops playback first, then the drag aims the frame that is showing.
-    Shift holds an axis without keying it: the held axis is not written, so an animated Pan or Tilt
-    gets no keyframe on it (unless it was already written earlier in the same drag).
   - *Known limits.* The overlay needs the clip selected in the timeline, so `clip.reframe360` with a
     `clips` list that is not the selection does not turn it on for clips that are not selected. It
     edits only the selected effect instance, so a second 360 Reframe on the same clip is edited when it

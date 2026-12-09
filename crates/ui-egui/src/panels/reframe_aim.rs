@@ -99,6 +99,9 @@ struct Drag {
     /// Whether Pan and Tilt have been written in this drag: an axis is written only once it has moved
     /// (or was written before), so a held axis gets no keyframe.
     wrote: [bool; 2],
+    /// The egui frame the overlay last saw this drag on: a drag the overlay did not see for a frame
+    /// (the eyedropper took the picture, say) is stale.
+    seen: u64,
 }
 
 fn screen_point(m: &Affine, v: Vec2) -> Pos2 {
@@ -174,7 +177,7 @@ impl AimFrame {
 pub fn aim_frame(app: &FilmcraftApp, ui: &egui::Ui, pic: Rect, frame: (u32, u32)) -> AimFrame {
     let active = active(app, pic, frame);
     let notches = active.as_ref().and_then(|a| {
-        let live = ui.data(|m| m.get_temp::<Drag>(drag_key())).is_some_and(|d| d.sel == a.sel);
+        let live = live_drag(ui, a.sel).is_some();
         let w = crate::panels::timeline::wheel_input(ui.ctx());
         if (w.pinch - 1.0).abs() > 1e-4 || w.command || w.alt || w.shift {
             return None;
@@ -235,11 +238,13 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) 
         return true;
     }
     app.auto.add("program.reframe.area", area, "Aim 360 view");
-    // playback started in the middle of a drag ends it: the playhead would move under every write
-    if app.playback.playing && ui.data(|m| m.get_temp::<Drag>(drag_key())).is_some() {
+    // playback started in the middle of a drag ends it: the playhead would move under every write,
+    // and nothing is written for this frame's wheel either
+    let ended = app.playback.playing && live_drag(ui, a.sel).is_some();
+    if ended {
         clear(ui);
     }
-    if ui.data(|m| m.get_temp::<Drag>(drag_key())).is_none_or(|d| d.sel != a.sel) {
+    if !ended && live_drag(ui, a.sel).is_none() {
         wheel(app, ui, &a, af.notches);
     }
     let resp = ui.interact(area, drag_key().with("area"), Sense::click_and_drag());
@@ -268,13 +273,18 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) 
                     shift: false,
                     first: true,
                     wrote: [false; 2],
+                    seen: ui.ctx().cumulative_frame_nr(),
                 };
                 ui.data_mut(|m| m.insert_temp(drag_key(), d));
             }
             _ => clear(ui),
         }
     }
-    let drag: Option<Drag> = ui.data(|m| m.get_temp(drag_key())).filter(|d: &Drag| d.sel == a.sel);
+    let drag = live_drag(ui, a.sel).map(|mut d| {
+        d.seen = ui.ctx().cumulative_frame_nr();
+        ui.data_mut(|m| m.insert_temp(drag_key(), d));
+        d
+    });
     let mut actions: Vec<(String, Value)> = Vec::new();
     if let Some(mut d) = drag
         && resp.dragged_by(left)
@@ -315,6 +325,19 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) 
     }
     crate::panels::effect_controls::run(app, ui.ctx(), actions);
     true
+}
+
+/// The drag in progress for `sel`, if it is still one: the primary button is down and the overlay
+/// saw it on this frame or the one before. A drag left over from an interrupted gesture is dropped.
+fn live_drag(ui: &egui::Ui, sel: (ClipId, usize)) -> Option<Drag> {
+    let d: Drag = ui.data(|m| m.get_temp(drag_key()))?;
+    let fresh = ui.ctx().cumulative_frame_nr().saturating_sub(d.seen) <= 1;
+    if d.sel == sel && fresh && ui.input(|i| i.pointer.primary_down()) {
+        Some(d)
+    } else {
+        clear(ui);
+        None
+    }
 }
 
 fn drag_key() -> egui::Id {
