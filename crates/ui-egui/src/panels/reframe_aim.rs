@@ -149,14 +149,43 @@ pub fn active_area(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Option<R
     active(app, pic, frame).map(|a| a.rect)
 }
 
-/// Whether the plain wheel is Field of View for this frame: the overlay is active and the pointer is
-/// over the view window itself (not just its bounding box, and not beyond the monitor).
-pub fn wheel_is_fov(app: &FilmcraftApp, ui: &egui::Ui, pic: Rect, frame: (u32, u32)) -> bool {
-    let Some(a) = active(app, pic, frame) else {
-        return false;
-    };
-    let area = a.rect.intersect(ui.clip_rect());
-    area.is_finite() && area.is_positive() && ui.rect_contains_pointer(area) && ui.ctx().pointer_hover_pos().is_some_and(|p| inside(&a.quad, p))
+/// What the aim overlay decided for this frame, once, for both the monitor's zoom input and the
+/// overlay itself: where the view window is (when the overlay is active) and, when a plain wheel
+/// turned over that window, how many notches. The monitor zooms with the wheel exactly when
+/// `taken_wheel` is true, and the overlay uses the same notches, so the two cannot disagree.
+#[derive(Clone, Copy, Debug)]
+pub struct AimFrame {
+    active: Option<Active>,
+    notches: Option<f64>,
+}
+
+impl AimFrame {
+    /// No overlay this frame (another monitor, or the Program picture is owned by something else).
+    pub fn none() -> Self {
+        AimFrame { active: None, notches: None }
+    }
+    /// Whether a plain wheel over the view window is for Field of View, so the monitor leaves it.
+    pub fn taken_wheel(&self) -> bool {
+        self.notches.is_some()
+    }
+}
+
+/// Decide the overlay for this frame (see [`monitor_overlay`] for when it is active). A plain wheel
+/// is one with no pinch and no Cmd, Option or Shift; over the view window itself (not just its
+/// bounding box, and not beyond the monitor) it is Field of View's.
+pub fn aim_frame(app: &FilmcraftApp, ui: &egui::Ui, pic: Rect, frame: (u32, u32)) -> AimFrame {
+    let active = active(app, pic, frame);
+    let notches = active.as_ref().and_then(|a| {
+        let w = crate::panels::timeline::wheel_input(ui.ctx());
+        if (w.pinch - 1.0).abs() > 1e-4 || w.command || w.alt || w.shift {
+            return None;
+        }
+        let area = a.rect.intersect(ui.clip_rect());
+        let over = area.is_finite() && area.is_positive() && ui.rect_contains_pointer(area) && ui.ctx().pointer_hover_pos().is_some_and(|p| inside(&a.quad, p));
+        let notches = f64::from(w.delta.y) / 40.0;
+        (over && notches.is_finite() && notches != 0.0).then_some(notches)
+    });
+    AimFrame { active, notches }
 }
 
 /// Whether a notch at `now` begins a new undo step: nothing changed before, or the last change was
@@ -165,21 +194,9 @@ fn begins_burst(last: Option<f64>, now: f64) -> bool {
     last.is_none_or(|t| !(0.0..=BURST_GAP).contains(&(now - t)))
 }
 
-/// The wheel's notches this frame, when the wheel is Field of View's: a plain wheel over the window.
-fn wheel_notches(ui: &egui::Ui, a: &Active) -> Option<f64> {
-    let w = crate::panels::timeline::wheel_input(ui.ctx());
-    if (w.pinch - 1.0).abs() > 1e-4 || w.command || w.alt || w.shift {
-        return None;
-    }
-    let area = a.rect.intersect(ui.clip_rect());
-    let over = area.is_finite() && area.is_positive() && ui.rect_contains_pointer(area) && ui.ctx().pointer_hover_pos().is_some_and(|p| inside(&a.quad, p));
-    let notches = f64::from(w.delta.y) / 40.0;
-    (over && notches.is_finite() && notches != 0.0).then_some(notches)
-}
-
 /// Turn this frame's wheel into a Field of View change at the playhead.
-fn wheel(app: &mut FilmcraftApp, ui: &egui::Ui, a: &Active) {
-    let Some(notches) = wheel_notches(ui, a) else {
+fn wheel(app: &mut FilmcraftApp, ui: &egui::Ui, a: &Active, notches: Option<f64>) {
+    let Some(notches) = notches else {
         return;
     };
     let fov = a.aim.fov;
@@ -207,8 +224,8 @@ fn wheel(app: &mut FilmcraftApp, ui: &egui::Ui, a: &Active) {
 
 /// The aim overlay on the Program monitor picture `pic`. Returns whether it is active this frame,
 /// in which case the monitor leaves out the graphics, mask, motion path and transform overlays.
-pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, frame: (u32, u32)) -> bool {
-    let Some(a) = active(app, pic, frame) else {
+pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) -> bool {
+    let Some(a) = af.active else {
         clear(ui);
         return false;
     };
@@ -219,7 +236,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
         return true;
     }
     app.auto.add("program.reframe.area", area, "Aim 360 view");
-    wheel(app, ui, &a);
+    wheel(app, ui, &a, af.notches);
     let resp = ui.interact(area, drag_key().with("area"), Sense::click_and_drag());
     let left = egui::PointerButton::Primary;
 

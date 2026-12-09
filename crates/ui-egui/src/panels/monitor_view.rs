@@ -428,10 +428,9 @@ pub fn zoom_pan_input(app: &mut FilmcraftApp, ui: &mut egui::Ui, w: Which, area:
         // about 10% per wheel notch (40 points), exponential in the wheel travel so a notch out
         // undoes a notch in exactly
         let wheel = crate::panels::timeline::wheel_input(&ctx);
-        let taken = plain_wheel_is_taken && !(wheel.command || wheel.alt || wheel.shift);
         let f = if (wheel.pinch - 1.0).abs() > 1e-4 {
             wheel.pinch
-        } else if taken {
+        } else if plain_wheel_is_taken {
             1.0
         } else {
             (wheel.delta.y * 1.1_f32.ln() / 40.0).exp().clamp(0.5, 2.0)

@@ -190,10 +190,20 @@ fn draw_picture(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &cr
     }
 }
 
+/// DSPV: the 360 Reframe overlay's decision for this frame; none unless this is the Program monitor
+/// showing its picture with no eyedropper armed (an armed eyedropper owns the picture).
+fn aim_for(app: &FilmcraftApp, ui: &egui::Ui, (which, show_picture): (Which, bool), pic: Rect, frame_size: (u32, u32)) -> crate::panels::reframe_aim::AimFrame {
+    if which == Which::Program && show_picture && app.ui.eyedropper.is_none() {
+        crate::panels::reframe_aim::aim_frame(app, ui, pic, frame_size)
+    } else {
+        crate::panels::reframe_aim::AimFrame::none()
+    }
+}
+
 /// The Program monitor's overlays on its picture. DSPV: while 360 Reframe is the selected effect its
 /// aim overlay owns the picture, and the others stay out of its way for that frame.
-fn program_overlays(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, frame_size: (u32, u32)) {
-    if crate::panels::reframe_aim::monitor_overlay(app, ui, pic, frame_size) {
+fn program_overlays(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, frame_size: (u32, u32), aim: crate::panels::reframe_aim::AimFrame) {
+    if crate::panels::reframe_aim::monitor_overlay(app, ui, aim) {
         return;
     }
     crate::panels::graphics::monitor_overlay(app, ui, pic, frame_size);
@@ -366,11 +376,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     // Click/drag in the picture: the Hand tool pans a magnified picture, otherwise focus.
     let pic_resp = ui.interact(pic, egui::Id::unique((prefix, "pic")), if show_picture { Sense::click_and_drag() } else { Sense::hover() });
     app.auto.add(&format!("{prefix}.picture"), pic.intersect(video_area), "picture");
+    // DSPV: the 360 Reframe overlay decides once per frame; over its view window the plain wheel is
+    // Field of View, not zoom. With the eyedropper armed the overlays are not drawn, so there is none.
+    let aim = aim_for(app, ui, (which, show_picture), pic, frame_size);
     // (Comparison View always fits both frames)
     if show_picture && !compare {
-        // DSPV: over the 360 Reframe view window the plain wheel is Field of View, not zoom
-        let wheel_is_fov = which == Which::Program && crate::panels::reframe_aim::wheel_is_fov(app, ui, pic, frame_size);
-        monitor_view::zoom_pan_input(app, ui, which, video_area, pic, display_w, ppp, wheel_is_fov);
+        monitor_view::zoom_pan_input(app, ui, which, video_area, pic, display_w, ppp, aim.taken_wheel());
     }
     if which == Which::Program && show_picture {
         // an armed eyedropper owns clicks on the picture: the overlays would sit on top and take
@@ -378,7 +389,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         if app.ui.eyedropper.is_some() {
             eyedropper(app, ui, &pic_resp, pic, target, rate, time);
         } else {
-            program_overlays(app, ui, pic, frame_size);
+            program_overlays(app, ui, pic, frame_size, aim);
         }
     }
     if show_picture {

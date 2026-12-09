@@ -572,3 +572,15 @@ fn the_wheel_beside_the_view_window_zooms_the_monitor() {
     assert!(d.zoom().as_f64().is_some(), "the monitor zoomed: {}", d.zoom());
     assert_eq!(d.num("fov"), 90.0, "Field of View is untouched");
 }
+
+#[test]
+fn with_the_eyedropper_armed_the_wheel_over_the_view_window_still_zooms_the_monitor() {
+    let mut d = Driver::reel(PICTURE, true);
+    // the armed eyedropper owns the Program picture: the aim overlay is not drawn, so its wheel is not heard
+    d.harness.state_mut().ui.eyedropper = Some(filmcraft_ui_egui::state::Eyedropper { clip: d.clip, effect: d.fx, param: "fov".into(), mask: None });
+    d.frames(2);
+    let at = d.mid();
+    d.wheel(at, 40.0, json!({}));
+    assert!(d.zoom().as_f64().is_some(), "the monitor zoomed: {}", d.zoom());
+    assert_eq!(d.num("fov"), 90.0, "Field of View is untouched");
+}
