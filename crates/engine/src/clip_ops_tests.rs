@@ -1617,6 +1617,99 @@ fn reframe_360_on_only_flat_clips_is_an_error_that_changes_nothing() {
     }
 }
 
+/// Where the selected effect of the editor state is on its clip, with the clip.
+fn selected_reframe(s: &Session) -> Option<(ClipId, usize)> {
+    let sel = s.state.selected_effect.as_ref()?;
+    let effects = clip(s, sel.clip.0).effects.clone();
+    Some((sel.clip, sel.index(&effects)?))
+}
+
+#[test]
+fn reframe_360_selects_the_effect_it_adds_and_says_so() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    assert!(s.state.selected_effect.is_none());
+    let r = s.execute("clip.reframe360", json!({})).unwrap();
+    let fx = clip(&s, c.0).effects.iter().position(|e| e.effect == "reframe_360").unwrap();
+    assert_eq!(selected_reframe(&s), Some((c, fx)), "360 Reframe is the selected effect");
+    assert_eq!(clip(&s, c.0).effects[fx].effect, "reframe_360");
+    assert_eq!(r["selected"], json!({"clip": c.0, "index": fx}));
+}
+
+#[test]
+fn reframe_360_selects_the_last_clip_it_changed() {
+    let (mut s, a, _) = reframe_session(TALL, X5);
+    let b = add_reframe_clip(&mut s, X5);
+    // the selection lists a and b: the last one changed is b
+    let r = s.execute("clip.reframe360", json!({})).unwrap();
+    assert_eq!(r["clips"].as_array().unwrap().len(), 2);
+    let fx = clip(&s, b.0).effects.iter().position(|e| e.effect == "reframe_360").unwrap();
+    assert_eq!(selected_reframe(&s), Some((b, fx)));
+    assert_eq!(r["selected"], json!({"clip": b.0, "index": fx}));
+    // naming the clips decides the order, not the track
+    s.execute("clip.reframe360", json!({"clips": [b.0, a.0]})).unwrap();
+    let fx = clip(&s, a.0).effects.iter().position(|e| e.effect == "reframe_360").unwrap();
+    assert_eq!(selected_reframe(&s), Some((a, fx)));
+}
+
+#[test]
+fn reframe_360_on_a_clip_that_has_it_selects_the_existing_instance() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    s.execute("clip.reframe360", json!({})).unwrap();
+    // a Tint before it moves its index, and the user has another effect selected
+    s.execute("effects.apply", json!({"clips": [c.0], "effect": "tint"})).unwrap();
+    s.execute("effects.select", json!({"clip": c.0, "effect": "tint"})).unwrap();
+    assert_eq!(s.state.selected_effect.as_ref().unwrap().effect, "tint");
+    let r = s.execute("clip.reframe360", json!({})).unwrap();
+    assert_eq!(reframe_effects(&s, c), 1, "no second instance");
+    let fx = clip(&s, c.0).effects.iter().position(|e| e.effect == "reframe_360").unwrap();
+    assert_eq!(selected_reframe(&s), Some((c, fx)));
+    assert_eq!(s.state.selected_effect.as_ref().unwrap().instance, 0);
+    assert_eq!(r["selected"], json!({"clip": c.0, "index": fx}));
+}
+
+#[test]
+fn reframe_360_with_two_instances_selects_the_first_one() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    s.execute("clip.reframe360", json!({})).unwrap();
+    let sid = s.state.active_sequence.unwrap();
+    let def = filmcraft_project::find_effect("reframe_360").unwrap();
+    Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().video_tracks[0].items[0].effects.push(def.instance());
+    assert_eq!(reframe_effects(&s, c), 2);
+    s.execute("clip.reframe360", json!({})).unwrap();
+    assert_eq!(reframe_effects(&s, c), 2, "no third");
+    assert_eq!(s.state.selected_effect.as_ref().unwrap().instance, 0, "the instance the command refilled for");
+}
+
+#[test]
+fn undo_of_reframe_360_leaves_no_selection_on_a_missing_effect() {
+    let (mut s, c, _) = reframe_session(TALL, X5);
+    s.execute("clip.reframe360", json!({})).unwrap();
+    assert!(selected_reframe(&s).is_some());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(reframe_effects(&s, c), 0);
+    assert!(s.state.selected_effect.is_none(), "the effect is gone, so is the selection");
+    // redo brings the effect back; the selection is editor state and is not replayed
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(reframe_effects(&s, c), 1);
+    assert!(s.state.selected_effect.is_none(), "redo does not replay the selection");
+    // undoing a run on a clip that already had the effect keeps the effect, and the selection stays on it
+    s.execute("clip.reframe360", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(reframe_effects(&s, c), 1);
+    let at = clip(&s, c.0).effects.iter().position(|e| e.effect == "reframe_360").unwrap();
+    assert_eq!(selected_reframe(&s), Some((c, at)), "the second run selected the effect and undoing it keeps that selection");
+}
+
+#[test]
+fn a_failed_reframe_360_leaves_the_selection_alone() {
+    let (mut s, flat, _) = reframe_session(TALL, (1920, 1080));
+    s.execute("effects.select", json!({"clip": flat.0, "effect": "motion"})).unwrap();
+    let before = s.state.selected_effect.clone();
+    assert!(before.is_some());
+    assert!(s.execute("clip.reframe360", json!({})).is_err());
+    assert_eq!(s.state.selected_effect, before);
+}
+
 #[test]
 fn scale_to_frame_is_cleared_and_motion_keyframes_are_dropped() {
     let (mut s, c, _) = reframe_session(TALL, X5);

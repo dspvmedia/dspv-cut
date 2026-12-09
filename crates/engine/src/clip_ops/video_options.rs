@@ -249,6 +249,12 @@ pub(super) fn fit_fill(s: &mut Session, p: &Value, fill: bool) -> Result<Value> 
 /// known picture size are left untouched and listed under `skipped`; if every clip is skipped it is an
 /// error and nothing changes. Running it again adds no second effect and fills again, which is how a
 /// resized sequence is refitted.
+///
+/// DSPV: it also selects the `reframe_360` instance of the last clip it changed (what `effects.select`
+/// would), in the same undo step, so the Program monitor's aim overlay is on without another click. The
+/// answer carries it as `selected` (`{"clip": id, "index": effect index}`). The selection is editor
+/// state, not project data: undo drops it through `fix_state` when the effect it names is gone, as it
+/// does for `effects.select`. With no clip changed there is no `selected` and the selection is left alone.
 pub(super) fn reframe_360(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "clip.reframe360";
     // a `clips` that is not a list of ids of this sequence's clips is an error, never the selection
@@ -277,8 +283,9 @@ pub(super) fn reframe_360(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "360 Reframe needs a 360 clip: a picture twice as wide as it is tall"));
     }
     let skipped: Vec<_> = skipped.into_iter().map(|(c, _)| c.0).collect();
-    let out = s.edit_sequence("360 Reframe", |q, _, _| {
+    let (out, selected) = s.edit_sequence("360 Reframe", |q, _, st| {
         let mut out = Vec::new();
+        let mut selected = None;
         for (c, src) in &targets {
             let Some((_, it)) = q.find_item_mut(*c) else { continue };
             let index = match it.effects.iter().position(|e| e.effect == reframe360::ID) {
@@ -296,8 +303,21 @@ pub(super) fn reframe_360(s: &mut Session, p: &Value) -> Result<Value> {
             let pct = reframe360::fill_scale(frame, *src) * 100.0;
             set_motion_scale(it, *src, frame, pct);
             out.push(json!({"clip": c.0, "index": index, "scale": pct}));
+            // the instance this command just found or added, which is the first one on the clip
+            selected = crate::EffectSel::of(*c, &it.effects, index).map(|sel| (sel, index));
         }
-        Ok(out)
+        // DSPV: the last clip changed gets its 360 Reframe selected (a mask selection gives way, as in `effects.select`)
+        let selected = selected.map(|(sel, index)| {
+            let clip = sel.clip.0;
+            st.selected_effect = Some(sel);
+            st.selected_mask = None;
+            json!({"clip": clip, "index": index})
+        });
+        Ok((out, selected))
     })?;
-    Ok(json!({"clips": out, "skipped": skipped}))
+    let mut answer = json!({"clips": out, "skipped": skipped});
+    if let Some(sel) = selected {
+        answer["selected"] = sel;
+    }
+    Ok(answer)
 }

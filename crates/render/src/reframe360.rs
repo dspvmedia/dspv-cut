@@ -51,6 +51,9 @@ use rayon::prelude::*;
 use crate::effects::FxCtx;
 use crate::image::Image;
 
+// DSPV: aiming the view by dragging in the Program monitor (pointer maths only).
+pub mod aim;
+
 /// The effect's id. It is not a `vr_` id: those belong to the CPU-only immersive code.
 pub const ID: &str = "reframe_360";
 
@@ -165,17 +168,22 @@ pub fn eval(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Reframe360 {
     let (x0, x1) = span(wf / 2.0, win_w / 2.0, wf);
     let (y0, y1) = span(hf / 2.0, win_h / 2.0, hf);
 
-    let t = ((fov - WIDE_FROM_FOV) / (MAX_FOV - WIDE_FROM_FOV)).clamp(0.0, 1.0);
     let out = Reframe360 {
         rot: rotation(pan, tilt, roll),
         fov_half: (fov / 2.0).to_radians() as f32,
-        k: (t * t * (3.0 - 2.0 * t)) as f32,
+        k: wide_blend(fov),
         rect: [x0, x1, y0, y1],
         half,
         centre: [(wf / 2.0) as f32, (hf / 2.0) as f32],
         active: true,
     };
     if out.is_finite() { out } else { off }
+}
+
+/// The wide-view blend `smoothstep(110, 150, fov)`: 0 is a straight-line lens, 1 an equal-angle lens.
+fn wide_blend(fov: f64) -> f32 {
+    let t = ((fov - WIDE_FROM_FOV) / (MAX_FOV - WIDE_FROM_FOV)).clamp(0.0, 1.0);
+    (t * t * (3.0 - 2.0 * t)) as f32
 }
 
 /// `R = Ry(pan) * Rx(tilt) * Rz(roll)`, degrees in, the order the Rotate Sphere effect uses. The
@@ -208,8 +216,14 @@ fn lens_angle(fov_half: f32, k: f32, rho: f32) -> f32 {
 /// The view ray (+z is the view axis, +y up) through the window point `(dx, dy)` from its centre,
 /// y down.
 fn view_ray(p: &Reframe360, dx: f32, dy: f32) -> [f32; 3] {
+    ray_through(p.fov_half, p.k, p.half[0].max(p.half[1]), dx, dy)
+}
+
+/// [`view_ray`] from the lens numbers alone, so the drag maths in [`aim`] uses the very same code.
+/// `half` is the window's longer half side, in the same pixels as `dx` and `dy`.
+fn ray_through(fov_half: f32, k: f32, half: f32, dx: f32, dy: f32) -> [f32; 3] {
     let r = dx.hypot(dy);
-    let (s, c) = lens_angle(p.fov_half, p.k, r / p.half[0].max(p.half[1])).sin_cos();
+    let (s, c) = lens_angle(fov_half, k, r / half).sin_cos();
     if r > 0.0 { [s * dx / r, -s * dy / r, c] } else { [0.0, 0.0, 1.0] }
 }
 
