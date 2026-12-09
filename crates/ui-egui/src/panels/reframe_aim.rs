@@ -4,7 +4,8 @@
 //! playhead, with the Selection tool, and the clip's picture is 2:1), a drag on the picture aims the
 //! view. The picture follows the pointer: drag right and the scene moves right, so Pan goes down;
 //! drag down and Tilt goes up. Option-drag rolls the picture by the angle the pointer sweeps around
-//! the middle of the view. Shift holds a drag to one axis, Pan or Tilt, whichever moved more.
+//! the middle of the view. Shift holds a drag to one axis, Pan or Tilt, whichever moved more; the
+//! held axis is not written, so it gets no keyframe, unless an earlier frame of the drag wrote it.
 //!
 //! The "view window" is what the effect draws into: a sequence-shaped window, in the clip's own
 //! pixels, centred on the clip (see `filmcraft_render::reframe360`). It reaches the screen through
@@ -21,7 +22,9 @@
 //! zooms in), kept to 30..=150. Cmd-wheel, Option-wheel, Shift-wheel and a pinch still zoom the
 //! monitor, as does the wheel beside the window. It writes through `effects.setParam` at the
 //! playhead like a drag, with its own `merge` key; a run of notches is one undo step, and a notch
-//! more than half a second after the last one that changed anything begins a new step.
+//! more than half a second after the last one that changed anything begins a new step. While a drag
+//! is live the plain wheel is still taken (the monitor does not zoom under the drag's frozen
+//! mapping) but writes nothing. Playback started during a drag ends the drag.
 //!
 //! Automation ids: `program.reframe.area` (the view window on the screen, while the overlay is
 //! active), `program.reframe.readout` (while dragging).
@@ -93,6 +96,9 @@ struct Drag {
     shift: bool,
     /// Nothing written yet.
     first: bool,
+    /// Whether Pan and Tilt have been written in this drag: an axis is written only once it has moved
+    /// (or was written before), so a held axis gets no keyframe.
+    wrote: [bool; 2],
 }
 
 fn screen_point(m: &Affine, v: Vec2) -> Pos2 {
@@ -140,15 +146,6 @@ fn active(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Option<Active> {
     })
 }
 
-/// Where the 360 Reframe aim overlay's view window is on the screen, while the overlay is active
-/// for this frame (see [`monitor_overlay`] for when that is), so that something that runs before the
-/// monitor's own zoom input, such as the wheel for Field of View, can tell whether the pointer is over
-/// it. `pic` is the Program monitor's picture on the screen and `frame` the sequence's frame size.
-/// The rectangle is the window's bounding box and is not clipped to the monitor.
-pub fn active_area(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Option<Rect> {
-    active(app, pic, frame).map(|a| a.rect)
-}
-
 /// What the aim overlay decided for this frame, once, for both the monitor's zoom input and the
 /// overlay itself: where the view window is (when the overlay is active) and, when a plain wheel
 /// turned over that window, how many notches. The monitor zooms with the wheel exactly when
@@ -172,10 +169,12 @@ impl AimFrame {
 
 /// Decide the overlay for this frame (see [`monitor_overlay`] for when it is active). A plain wheel
 /// is one with no pinch and no Cmd, Option or Shift; over the view window itself (not just its
-/// bounding box, and not beyond the monitor) it is Field of View's.
+/// bounding box, and not beyond the monitor) it is Field of View's. While a drag of this selection
+/// is live it is taken wherever the pointer is, and the overlay writes nothing for it.
 pub fn aim_frame(app: &FilmcraftApp, ui: &egui::Ui, pic: Rect, frame: (u32, u32)) -> AimFrame {
     let active = active(app, pic, frame);
     let notches = active.as_ref().and_then(|a| {
+        let live = ui.data(|m| m.get_temp::<Drag>(drag_key())).is_some_and(|d| d.sel == a.sel);
         let w = crate::panels::timeline::wheel_input(ui.ctx());
         if (w.pinch - 1.0).abs() > 1e-4 || w.command || w.alt || w.shift {
             return None;
@@ -183,7 +182,7 @@ pub fn aim_frame(app: &FilmcraftApp, ui: &egui::Ui, pic: Rect, frame: (u32, u32)
         let area = a.rect.intersect(ui.clip_rect());
         let over = area.is_finite() && area.is_positive() && ui.rect_contains_pointer(area) && ui.ctx().pointer_hover_pos().is_some_and(|p| inside(&a.quad, p));
         let notches = f64::from(w.delta.y) / 40.0;
-        (over && notches.is_finite() && notches != 0.0).then_some(notches)
+        ((over || live) && notches.is_finite() && notches != 0.0).then_some(notches)
     });
     AimFrame { active, notches }
 }
@@ -236,7 +235,13 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) 
         return true;
     }
     app.auto.add("program.reframe.area", area, "Aim 360 view");
-    wheel(app, ui, &a, af.notches);
+    // playback started in the middle of a drag ends it: the playhead would move under every write
+    if app.playback.playing && ui.data(|m| m.get_temp::<Drag>(drag_key())).is_some() {
+        clear(ui);
+    }
+    if ui.data(|m| m.get_temp::<Drag>(drag_key())).is_none_or(|d| d.sel != a.sel) {
+        wheel(app, ui, &a, af.notches);
+    }
     let resp = ui.interact(area, drag_key().with("area"), Sense::click_and_drag());
     let left = egui::PointerButton::Primary;
 
@@ -262,6 +267,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) 
                     last: p,
                     shift: false,
                     first: true,
+                    wrote: [false; 2],
                 };
                 ui.data_mut(|m| m.insert_temp(drag_key(), d));
             }
@@ -275,12 +281,15 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) 
     {
         let cur = resp.interact_pointer_pos().unwrap_or(d.last);
         let shift = ui.input(|i| i.modifiers.shift);
-        let now = values(&d, cur, shift);
+        let (now, moving) = values(&d, cur, shift);
         // (also when only the Shift key changed, with the pointer still)
         if d.first || cur != d.last || shift != d.shift {
-            let names: &[(&str, f64)] = match d.mode {
-                Mode::Aim => &[("pan", now.pan), ("tilt", now.tilt)],
-                Mode::Roll => &[("roll", now.roll)],
+            let names: Vec<(&str, f64)> = match d.mode {
+                Mode::Aim => {
+                    d.wrote = [d.wrote[0] || moving[0], d.wrote[1] || moving[1]];
+                    [("pan", now.pan, d.wrote[0]), ("tilt", now.tilt, d.wrote[1])].into_iter().filter(|n| n.2).map(|n| (n.0, n.1)).collect()
+                }
+                Mode::Roll => vec![("roll", now.roll)],
             };
             for (param, v) in names {
                 if v.is_finite() {
@@ -288,9 +297,10 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) 
                         "effects.setParam".into(),
                         json!({"clip": d.sel.0.0, "effect": d.sel.1, "param": param, "value": v, "merge": MERGE, "begin": d.first}),
                     ));
+                    // only the first write of the drag begins its undo step
+                    d.first = false;
                 }
             }
-            d.first = false;
             d.last = cur;
             d.shift = shift;
             ui.data_mut(|m| m.insert_temp(drag_key(), d));
@@ -322,21 +332,24 @@ fn window(to_window: &Affine, centre: Vec2, p: Pos2) -> [f64; 2] {
     [v.x - centre.x, v.y - centre.y]
 }
 
-/// The view a drag gives with the pointer at `cur`: every number comes from the press and `cur`.
-/// With `shift`, only the axis (Pan or Tilt) that moved more from the press value follows; the other
-/// stays at its press value.
-fn values(d: &Drag, cur: Pos2, shift: bool) -> Aim {
+/// The view a drag gives with the pointer at `cur`, and which of Pan and Tilt it moves: every number
+/// comes from the press and `cur`. With `shift`, only the axis that moved more from the press value
+/// follows (neither, while the pointer has not moved); the other stays at its press value and is not
+/// moving.
+fn values(d: &Drag, cur: Pos2, shift: bool) -> (Aim, [bool; 2]) {
     let to = window(&d.to_window, d.centre, cur);
     match d.mode {
-        Mode::Roll => Aim { roll: drag_roll(d.start.roll, d.from, to), ..d.start },
+        Mode::Roll => (Aim { roll: drag_roll(d.start.roll, d.from, to), ..d.start }, [false; 2]),
         Mode::Aim => {
             let (pan, tilt) = drag_aim(d.start, d.from, to, d.half);
-            let (pan, tilt) = match shift {
-                true if (pan - d.start.pan).abs() >= (tilt - d.start.tilt).abs() => (pan, d.start.tilt),
-                true => (d.start.pan, tilt),
-                false => (pan, tilt),
+            let (dp, dt) = ((pan - d.start.pan).abs(), (tilt - d.start.tilt).abs());
+            let (pan, tilt, moving) = match shift {
+                true if dp == 0.0 && dt == 0.0 => (d.start.pan, d.start.tilt, [false; 2]),
+                true if dp >= dt => (pan, d.start.tilt, [true, false]),
+                true => (d.start.pan, tilt, [false, true]),
+                false => (pan, tilt, [true; 2]),
             };
-            Aim { pan, tilt, ..d.start }
+            (Aim { pan, tilt, ..d.start }, moving)
         }
     }
 }
@@ -349,7 +362,7 @@ fn readout(app: &mut FilmcraftApp, ui: &egui::Ui, a: &Active, d: &Drag, now: Aim
     const WIDTH: f32 = 128.0;
     const KEY: f32 = 11.0;
     let writes = match d.mode {
-        Mode::Aim => [true, true, false, false],
+        Mode::Aim => [d.wrote[0], d.wrote[1], false, false],
         Mode::Roll => [false, false, true, false],
     };
     let rows = [("Pan", now.pan), ("Tilt", now.tilt), ("Roll", now.roll), ("Field of View", now.fov)];

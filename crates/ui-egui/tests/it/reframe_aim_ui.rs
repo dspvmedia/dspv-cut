@@ -688,3 +688,126 @@ fn selecting_motion_in_effect_controls_while_aiming_turns_the_overlay_off_and_br
     assert!(d.find(AREA).is_none(), "the aim overlay is off");
     d.rect("program.transform.anchor");
 }
+
+// ---- fix wave: held axis, wheel and playback during a drag, two selected clips
+
+impl Driver {
+    /// Feed `events` one a frame, then let the frames settle.
+    fn feed(&mut self, events: Vec<egui::Event>) {
+        for e in events {
+            self.harness.input_mut().events.push(e);
+            self.frames(1);
+        }
+        self.frames(3);
+    }
+}
+
+fn left(pos: egui::Pos2, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }
+}
+
+#[test]
+fn shift_drag_sideways_adds_no_keyframe_to_an_animated_tilt() {
+    let mut d = Driver::reel(PICTURE, true);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let item = &seq["video"][0]["items"][0];
+    let (start, dur) = (item["start"].as_i64().unwrap(), item["duration"].as_i64().unwrap());
+    for (t, v) in [(start + dur / 4, 5.0), (start + dur * 3 / 4, 15.0)] {
+        d.exec("effects.setParam", json!({"clip": d.clip, "effect": d.fx, "param": "tilt", "value": v, "time": t, "keyframe": true}));
+    }
+    assert_eq!(d.keys("tilt").len(), 2);
+    let mid = d.mid();
+    d.drag(mid, (100.0, 0.0), egui::Modifiers::SHIFT);
+    assert!(d.num("pan") < -1.0, "Pan changed: {}", d.num("pan"));
+    assert_eq!(d.keys("tilt").len(), 2, "the held axis gets no keyframe: {:?}", d.keys("tilt"));
+}
+
+#[test]
+fn a_wheel_notch_during_a_drag_changes_nothing_and_the_drag_stays_one_step() {
+    let mut d = Driver::reel(PICTURE, true);
+    let undo = d.undo_len();
+    let mid = d.mid();
+    let at = |dx: f32, dy: f32| egui::pos2(mid.0 as f32 + dx, mid.1 as f32 + dy);
+    let none = egui::Modifiers::NONE;
+    d.feed(vec![
+        egui::Event::PointerMoved(at(0.0, 0.0)),
+        left(at(0.0, 0.0), true, none),
+        egui::Event::PointerMoved(at(10.0, 5.0)),
+        egui::Event::PointerMoved(at(30.0, 10.0)),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Wheel,
+            delta: egui::vec2(0.0, 40.0),
+            modifiers: none,
+            phase: egui::TouchPhase::Move,
+        },
+        egui::Event::PointerMoved(at(50.0, 15.0)),
+        egui::Event::PointerMoved(at(70.0, 20.0)),
+        left(at(70.0, 20.0), false, none),
+    ]);
+    assert!(d.num("pan") < -1.0, "the drag aimed: {}", d.num("pan"));
+    assert_eq!(d.num("fov"), 90.0, "the wheel did not change Field of View");
+    assert!(d.zoom().is_null(), "the monitor did not zoom: {}", d.zoom());
+    assert_eq!(d.undo_len(), undo + 1, "one drag, one undo step");
+}
+
+#[test]
+fn playback_started_in_the_middle_of_a_drag_ends_the_drag() {
+    let mut d = Driver::reel(PICTURE, true);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let item = &seq["video"][0]["items"][0];
+    let (start, dur) = (item["start"].as_i64().unwrap(), item["duration"].as_i64().unwrap());
+    for (t, v) in [(start + dur / 4, 10.0), (start + dur * 3 / 4, 30.0)] {
+        d.exec("effects.setParam", json!({"clip": d.clip, "effect": d.fx, "param": "pan", "value": v, "time": t, "keyframe": true}));
+    }
+    let mid = d.mid();
+    let at = |dx: f32| egui::pos2(mid.0 as f32 + dx, mid.1 as f32);
+    let none = egui::Modifiers::NONE;
+    d.feed(vec![egui::Event::PointerMoved(at(0.0)), left(at(0.0), true, none), egui::Event::PointerMoved(at(10.0)), egui::Event::PointerMoved(at(20.0))]);
+    let before = d.keys("pan");
+    assert_eq!(before.len(), 3, "the drag keyed the playhead: {before:?}");
+    // playback turns on in the middle of the drag; the headless clock does not run the transport, so
+    // the test moves the playhead a frame at a time as the transport would
+    d.harness.state_mut().play(1.0);
+    d.frames(2);
+    assert!(d.harness.state().playback.playing);
+    let head = d.harness.state().session.playhead();
+    for k in 3..12u32 {
+        let step = Tick::from_seconds_f64(0.05 * f64::from(k));
+        d.harness.state_mut().session.set_playhead(head + step);
+        d.feed(vec![egui::Event::PointerMoved(at(10.0 * k as f32))]);
+    }
+    assert_eq!(d.keys("pan").len(), 3, "no keyframes after playback started: {:?}", d.keys("pan"));
+}
+
+#[test]
+fn with_two_clips_selected_a_drag_edits_only_the_selected_instance_clip() {
+    let mut d = Driver::reel(PICTURE, true);
+    let first = d.clip;
+    let head = d.harness.state().session.playhead();
+    // a second 2:1 clip on V2 under the playhead, with its own 360 Reframe
+    let made = d.ok("engine.execute", json!({"command": "file.newColorMatte", "params": {"color": "#ff3366", "width": 1440, "height": 720, "seconds": 4.0}}));
+    d.exec("sequence.addTracks", json!({"video": 1, "audio": 0}));
+    d.exec("timeline.setTargeting", json!({"track": "V2", "sourcePatch": true}));
+    d.exec("source.open", json!({"item": made["item"]}));
+    d.exec("source.overwrite", json!({}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let second = seq["video"][1]["items"][0]["clip"].as_u64().unwrap();
+    d.harness.state_mut().session.set_playhead(head);
+    d.exec("timeline.select", json!({"clips": [second]}));
+    let r = d.exec("clip.reframe360", json!({}));
+    let second_fx = r["clips"][0]["index"].as_u64().unwrap() as usize;
+    d.exec("timeline.select", json!({"clips": [first, second]}));
+    d.exec("effects.select", json!({"clip": first, "effect": d.fx}));
+    d.frames(3);
+    let pan_of = |d: &Driver, clip: u64, fx: usize| {
+        let app = d.harness.state();
+        let it = app.session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1;
+        it.effects[fx].f64_at("pan", it.effect_time_at(app.session.playhead()))
+    };
+    assert!(d.find(AREA).is_some(), "the overlay is on for the selected instance");
+    let mid = d.mid();
+    d.plain(mid, (60.0, 40.0));
+    assert!(pan_of(&d, first, d.fx) < -1.0, "the selected instance moved: {}", pan_of(&d, first, d.fx));
+    assert_eq!(pan_of(&d, second, second_fx), 0.0, "the other clip's Pan is left alone");
+}

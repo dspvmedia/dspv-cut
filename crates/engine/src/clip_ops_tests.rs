@@ -1691,16 +1691,13 @@ fn undo_of_reframe_360_leaves_no_selection_on_a_missing_effect() {
     // redo brings the effect back; the selection is editor state and is not replayed
     s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(reframe_effects(&s, c), 1);
-    if let Some(sel) = &s.state.selected_effect {
-        assert!(sel.index(&clip(&s, c.0).effects).is_some(), "whatever is selected exists");
-    }
+    assert!(s.state.selected_effect.is_none(), "redo does not replay the selection");
     // undoing a run on a clip that already had the effect keeps the effect, and the selection stays on it
     s.execute("clip.reframe360", json!({})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(reframe_effects(&s, c), 1);
-    if let Some(sel) = &s.state.selected_effect {
-        assert!(sel.index(&clip(&s, c.0).effects).is_some());
-    }
+    let at = clip(&s, c.0).effects.iter().position(|e| e.effect == "reframe_360").unwrap();
+    assert_eq!(selected_reframe(&s), Some((c, at)), "the second run selected the effect and undoing it keeps that selection");
 }
 
 #[test]
