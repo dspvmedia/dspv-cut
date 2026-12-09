@@ -76,11 +76,12 @@ pub fn drag_aim(start: Aim, from: [f64; 2], to: [f64; 2], half: f64) -> (f64, f6
     }
     let phase = u[2].atan2(u[1]);
     let spread = (d[1] / amp).clamp(-1.0, 1.0).acos();
-    // two solutions; take the one inside -90..=90 that is nearest the current Tilt
-    let tilt = [phase + spread, phase - spread]
-        .map(|t| short_way(t.to_degrees()).clamp(-90.0, 90.0))
-        .into_iter()
-        .min_by(|a, b| (a - start.tilt).abs().total_cmp(&(b - start.tilt).abs()))
+    // two solutions; keep those inside -90..=90 and take the one nearest the current Tilt. Only when
+    // neither is in range (the view cannot get there) clamp, to the nearer pole.
+    let roots = [phase + spread, phase - spread].map(|t| short_way(t.to_degrees()));
+    let nearest = |list: &mut dyn Iterator<Item = f64>| list.min_by(|a, b| (a - start.tilt).abs().total_cmp(&(b - start.tilt).abs()));
+    let tilt = nearest(&mut roots.into_iter().filter(|t| (-90.0..=90.0).contains(t)))
+        .or_else(|| nearest(&mut roots.into_iter()).map(|t| t.clamp(-90.0, 90.0)))
         .unwrap_or(start.tilt);
 
     // Pan: Ry(pan) turns the heading of (x, z) by `pan`, so it is the heading of d minus the heading

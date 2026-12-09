@@ -183,3 +183,15 @@ fn wheel_fov_bad_input_returns_the_start() {
     assert_eq!(wheel_fov(90.0, f64::INFINITY), 90.0);
     assert!(wheel_fov(f64::NAN, 1.0).is_nan());
 }
+
+#[test]
+fn an_unreachable_root_does_not_beat_an_exact_one() {
+    // The two tilt roots are 120 and 30. Only 30 is a real view; 120 must not be clamped to 90 and
+    // chosen just because it is nearer the start tilt of 80.
+    let start = aim(0.0, 80.0, 0.0, 90.0);
+    let (from, to) = ([0.0, px(90.0, 35.0)], [0.0, -px(90.0, 15.0)]);
+    let (pan, tilt) = drag_aim(start, from, to, HALF);
+    assert!((tilt - 30.0).abs() < 0.05, "tilt {tilt}");
+    let err = angle_between(world(start, from), world(Aim { pan, tilt, ..start }, to));
+    assert!(err < 0.05, "{err} degrees off");
+}
