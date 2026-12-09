@@ -368,7 +368,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     app.auto.add(&format!("{prefix}.picture"), pic.intersect(video_area), "picture");
     // (Comparison View always fits both frames)
     if show_picture && !compare {
-        monitor_view::zoom_pan_input(app, ui, which, video_area, pic, display_w, ppp);
+        // DSPV: over the 360 Reframe view window the plain wheel is Field of View, not zoom
+        let wheel_is_fov = which == Which::Program && crate::panels::reframe_aim::wheel_is_fov(app, ui, pic, frame_size);
+        monitor_view::zoom_pan_input(app, ui, which, video_area, pic, display_w, ppp, wheel_is_fov);
     }
     if which == Which::Program && show_picture {
         // an armed eyedropper owns clicks on the picture: the overlays would sit on top and take

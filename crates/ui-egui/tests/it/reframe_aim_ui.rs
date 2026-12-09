@@ -11,7 +11,7 @@ use egui::PointerButton;
 use egui_kittest::Harness;
 use filmcraft_engine::Session;
 use filmcraft_project::{ClipId, ParamValue};
-use filmcraft_render::reframe360::aim::{Aim, drag_aim, drag_roll};
+use filmcraft_render::reframe360::aim::{Aim, drag_aim, drag_roll, wheel_fov};
 use filmcraft_time::Tick;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::ControlRequest;
@@ -419,4 +419,156 @@ fn the_area_covers_the_view_window_and_a_readout_shows_while_dragging() {
     d.harness.input_mut().events.push(press(at(30.0), false));
     d.frames(3);
     assert!(d.find("program.reframe.readout").is_none(), "and goes when it is let go");
+}
+
+// ---- the wheel changes Field of View while the overlay is on
+
+impl Driver {
+    /// One wheel event (`dy` points: 40 is a notch up) at `at`, holding `modifiers` (a control-channel
+    /// modifiers object), then two frames.
+    fn wheel(&mut self, at: (f64, f64), dy: f64, modifiers: Value) {
+        self.ok("ui.scroll", json!({"x": at.0, "y": at.1, "dx": 0.0, "dy": dy, "modifiers": modifiers}));
+        self.frames(2);
+    }
+    fn notches(&mut self, n: usize, up: bool) {
+        let at = self.mid();
+        for _ in 0..n {
+            self.wheel(at, if up { 40.0 } else { -40.0 }, json!({}));
+        }
+    }
+    /// The Program monitor's magnification (`null` for Fit).
+    fn zoom(&mut self) -> Value {
+        self.ok("ui.inspect", json!({}))["ui"]["program"]["zoom"].clone()
+    }
+}
+
+#[test]
+fn the_wheel_over_the_view_window_changes_fov_and_leaves_the_monitor_zoom_alone() {
+    let mut d = Driver::reel(PICTURE, true);
+    assert_eq!(d.num("fov"), 90.0);
+    let at = d.mid();
+    d.wheel(at, 40.0, json!({}));
+    assert!(near(d.num("fov"), wheel_fov(90.0, 1.0), 1e-9), "a notch up zooms in: {}", d.num("fov"));
+    assert!(d.num("fov") < 90.0);
+    assert!(d.zoom().is_null(), "the monitor is still at Fit: {}", d.zoom());
+    d.wheel(at, -80.0, json!({}));
+    assert!(d.num("fov") > 90.0, "two notches down zoom out past where it began: {}", d.num("fov"));
+    assert!(d.zoom().is_null());
+    assert_eq!((d.num("pan"), d.num("tilt"), d.num("roll")), (0.0, 0.0, 0.0), "nothing else moves");
+}
+
+#[test]
+fn forty_notches_in_stop_at_30_and_forty_out_stop_at_150_with_no_error() {
+    let mut d = Driver::reel(PICTURE, true);
+    d.notches(40, true);
+    assert_eq!(d.num("fov"), 30.0, "zooming in stops at 30");
+    assert!(d.harness.state().ui.status.is_empty(), "no error: {:?}", d.harness.state().ui.status);
+    d.notches(5, true);
+    assert_eq!(d.num("fov"), 30.0);
+    assert!(d.harness.state().ui.status.is_empty(), "{:?}", d.harness.state().ui.status);
+    d.notches(60, false);
+    assert_eq!(d.num("fov"), 150.0, "zooming out stops at 150");
+    assert!(d.harness.state().ui.status.is_empty(), "no error: {:?}", d.harness.state().ui.status);
+    assert!(d.zoom().is_null(), "the monitor never zoomed");
+}
+
+#[test]
+fn a_burst_of_notches_is_one_undo_step_and_two_bursts_a_second_apart_are_two() {
+    let mut d = Driver::reel(PICTURE, true);
+    let undo = d.undo_len();
+    d.notches(6, true);
+    let first = d.num("fov");
+    assert!(first < 80.0, "{first}");
+    assert_eq!(d.undo_len(), undo + 1, "one burst is one undo step");
+    // a second of idle frames (the harness steps 1/60 s a frame), then another burst
+    d.frames(70);
+    d.notches(6, true);
+    assert!(d.num("fov") < first - 5.0, "the second burst went on from the first: {}", d.num("fov"));
+    assert_eq!(d.undo_len(), undo + 2, "a second burst is a second step");
+    d.exec("edit.undo", json!({}));
+    assert!(near(d.num("fov"), first, 1e-9), "undo takes back the second burst only: {}", d.num("fov"));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.num("fov"), 90.0, "and then the first");
+}
+
+#[test]
+fn a_notch_at_the_end_writes_nothing_and_does_not_join_the_next_burst_to_an_old_step() {
+    let mut d = Driver::reel(PICTURE, true);
+    d.notches(40, true);
+    let undo = d.undo_len();
+    d.frames(70);
+    // already at 30: more notches in change nothing and add no step
+    d.notches(3, true);
+    assert_eq!(d.undo_len(), undo, "no step for a notch that changes nothing");
+    // a notch out a second later is a step of its own, not part of the first burst
+    d.notches(1, false);
+    assert!(d.num("fov") > 30.0);
+    assert_eq!(d.undo_len(), undo + 1);
+}
+
+#[test]
+fn with_fov_animated_the_wheel_keys_the_playhead_and_a_still_fov_changes_for_the_whole_clip() {
+    let mut d = Driver::reel(PICTURE, true);
+    d.notches(2, true);
+    assert!(d.keys("fov").is_empty(), "a still Field of View gets no keyframe");
+    assert!(d.num("fov") < 90.0);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let item = &seq["video"][0]["items"][0];
+    let (start, dur) = (item["start"].as_i64().unwrap(), item["duration"].as_i64().unwrap());
+    for (t, v) in [(start + dur / 4, 60.0), (start + dur * 3 / 4, 100.0)] {
+        d.exec("effects.setParam", json!({"clip": d.clip, "effect": d.fx, "param": "fov", "value": v, "time": t, "keyframe": true}));
+    }
+    let before = d.keys("fov");
+    assert_eq!(before.len(), 2);
+    d.frames(70);
+    d.notches(2, true);
+    let after = d.keys("fov");
+    assert_eq!(after.len(), 3, "a keyframe at the playhead: {after:?}");
+    assert!(after.contains(&before[0]) && after.contains(&before[1]), "the others are untouched");
+    assert!(d.harness.state().ui.status.is_empty(), "{:?}", d.harness.state().ui.status);
+}
+
+#[test]
+fn with_the_overlay_off_the_wheel_zooms_the_monitor() {
+    let mut d = Driver::reel(PICTURE, true);
+    d.exec("effects.select", json!({"clip": d.clip, "effect": "motion"}));
+    d.frames(2);
+    assert!(d.find(AREA).is_none());
+    let at = d.mid();
+    d.wheel(at, 40.0, json!({}));
+    assert!(d.zoom().as_f64().is_some(), "the monitor zoomed: {}", d.zoom());
+    assert_eq!(d.num("fov"), 90.0, "Field of View is untouched");
+}
+
+#[test]
+fn cmd_wheel_and_pinch_zoom_the_monitor_with_the_overlay_on() {
+    let mut d = Driver::reel(PICTURE, true);
+    let at = d.mid();
+    d.wheel(at, 40.0, json!({"command": true}));
+    assert!(d.zoom().as_f64().is_some(), "Cmd-wheel zoomed the monitor: {}", d.zoom());
+    assert_eq!(d.num("fov"), 90.0, "and left Field of View alone");
+
+    let mut d = Driver::reel(PICTURE, true);
+    let at = d.mid();
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(at.0 as f32, at.1 as f32)));
+    d.frames(1);
+    d.harness.input_mut().events.push(egui::Event::Zoom(1.2));
+    d.frames(2);
+    assert!(d.zoom().as_f64().is_some(), "a pinch zoomed the monitor: {}", d.zoom());
+    assert_eq!(d.num("fov"), 90.0);
+}
+
+#[test]
+fn the_wheel_beside_the_view_window_zooms_the_monitor() {
+    let mut d = Driver::reel(PICTURE, true);
+    // Motion scale down: the view window is a smaller rectangle in the middle of the picture
+    d.exec("effects.setParam", json!({"clip": d.clip, "effect": "motion", "param": "scale", "value": 40.0}));
+    d.frames(3);
+    let (area, pic) = (d.rect(AREA), d.rect("program.picture"));
+    assert!(area[2] < pic[2] * 0.6, "the window is smaller than the picture: {area:?} vs {pic:?}");
+    // inside the picture, outside the window
+    let outside = (pic[0] + 5.0, pic[1] + 5.0);
+    d.wheel(outside, 40.0, json!({}));
+    assert!(d.zoom().as_f64().is_some(), "the monitor zoomed: {}", d.zoom());
+    assert_eq!(d.num("fov"), 90.0, "Field of View is untouched");
 }

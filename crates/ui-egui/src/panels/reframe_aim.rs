@@ -17,13 +17,19 @@
 //! values come from where the drag started, never from the frame before. One drag is one undo step.
 //! A press during playback stops playback first, then aims the frame that is showing.
 //!
+//! The plain mouse wheel over the view window changes Field of View, 4 percent a notch (wheel up
+//! zooms in), kept to 30..=150. Cmd-wheel, Option-wheel, Shift-wheel and a pinch still zoom the
+//! monitor, as does the wheel beside the window. It writes through `effects.setParam` at the
+//! playhead like a drag, with its own `merge` key; a run of notches is one undo step, and a notch
+//! more than half a second after the last one that changed anything begins a new step.
+//!
 //! Automation ids: `program.reframe.area` (the view window on the screen, while the overlay is
 //! active), `program.reframe.readout` (while dragging).
 
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use filmcraft_geom::{Affine, Vec2};
 use filmcraft_project::ClipId;
-use filmcraft_render::reframe360::aim::{Aim, drag_aim, drag_roll};
+use filmcraft_render::reframe360::aim::{Aim, drag_aim, drag_roll, wheel_fov};
 use filmcraft_render::reframe360::{self, fill_scale, is_equirect};
 use serde_json::{Value, json};
 
@@ -34,6 +40,10 @@ use crate::state::Tool;
 
 /// The `merge` key of a drag's changes: one undo step, whichever parameters the drag changes.
 const MERGE: &str = "programReframe";
+/// The `merge` key of the wheel's changes to Field of View.
+const MERGE_FOV: &str = "programReframeFov";
+/// Notches this far apart (seconds) are not one burst: the later one begins a new undo step.
+const BURST_GAP: f64 = 0.5;
 
 /// The overlay for this frame: which effect it edits and where the view window is.
 #[derive(Clone, Copy, Debug)]
@@ -139,6 +149,62 @@ pub fn active_area(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Option<R
     active(app, pic, frame).map(|a| a.rect)
 }
 
+/// Whether the plain wheel is Field of View for this frame: the overlay is active and the pointer is
+/// over the view window itself (not just its bounding box, and not beyond the monitor).
+pub fn wheel_is_fov(app: &FilmcraftApp, ui: &egui::Ui, pic: Rect, frame: (u32, u32)) -> bool {
+    let Some(a) = active(app, pic, frame) else {
+        return false;
+    };
+    let area = a.rect.intersect(ui.clip_rect());
+    area.is_finite() && area.is_positive() && ui.rect_contains_pointer(area) && ui.ctx().pointer_hover_pos().is_some_and(|p| inside(&a.quad, p))
+}
+
+/// Whether a notch at `now` begins a new undo step: nothing changed before, or the last change was
+/// more than [`BURST_GAP`] ago (or the clock went backwards).
+fn begins_burst(last: Option<f64>, now: f64) -> bool {
+    last.is_none_or(|t| !(0.0..=BURST_GAP).contains(&(now - t)))
+}
+
+/// The wheel's notches this frame, when the wheel is Field of View's: a plain wheel over the window.
+fn wheel_notches(ui: &egui::Ui, a: &Active) -> Option<f64> {
+    let w = crate::panels::timeline::wheel_input(ui.ctx());
+    if (w.pinch - 1.0).abs() > 1e-4 || w.command || w.alt || w.shift {
+        return None;
+    }
+    let area = a.rect.intersect(ui.clip_rect());
+    let over = area.is_finite() && area.is_positive() && ui.rect_contains_pointer(area) && ui.ctx().pointer_hover_pos().is_some_and(|p| inside(&a.quad, p));
+    let notches = f64::from(w.delta.y) / 40.0;
+    (over && notches.is_finite() && notches != 0.0).then_some(notches)
+}
+
+/// Turn this frame's wheel into a Field of View change at the playhead.
+fn wheel(app: &mut FilmcraftApp, ui: &egui::Ui, a: &Active) {
+    let Some(notches) = wheel_notches(ui, a) else {
+        return;
+    };
+    let fov = a.aim.fov;
+    if !fov.is_finite() {
+        return;
+    }
+    let to = wheel_fov(fov, notches);
+    // at either end a notch changes nothing: no write, no undo step, and the burst clock stays
+    if !to.is_finite() || (to - fov).abs() < 1e-9 {
+        return;
+    }
+    let clock = drag_key().with("fov-clock");
+    let now = ui.input(|i| i.time);
+    let begin = begins_burst(ui.data(|m| m.get_temp::<f64>(clock)), now);
+    // straight to the session: `effect_controls::run` renumbers `begin` for writes made while a
+    // button is down, which would fold a wheel turned in the middle of a drag into the drag's step
+    let params = json!({"clip": a.sel.0.0, "effect": a.sel.1, "param": "fov", "value": to, "merge": MERGE_FOV, "begin": begin});
+    match app.session.execute("effects.setParam", params) {
+        Ok(_) => {
+            ui.data_mut(|m| m.insert_temp(clock, now));
+        }
+        Err(e) => app.ui.status = e.to_string(),
+    }
+}
+
 /// The aim overlay on the Program monitor picture `pic`. Returns whether it is active this frame,
 /// in which case the monitor leaves out the graphics, mask, motion path and transform overlays.
 pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, frame: (u32, u32)) -> bool {
@@ -153,6 +219,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
         return true;
     }
     app.auto.add("program.reframe.area", area, "Aim 360 view");
+    wheel(app, ui, &a);
     let resp = ui.interact(area, drag_key().with("area"), Sense::click_and_drag());
     let left = egui::PointerButton::Primary;
 
