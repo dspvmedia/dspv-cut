@@ -854,3 +854,21 @@ fn a_wheel_notch_in_the_frame_playback_ends_a_drag_writes_nothing() {
     }]);
     assert_eq!(d.num("fov"), 90.0, "no Field of View write in the frame the drag ended");
 }
+
+#[test]
+fn an_option_drag_round_the_middle_carries_roll_past_half_a_turn() {
+    let mut d = Driver::reel(PICTURE, true);
+    let undo = d.undo_len();
+    let mid = d.mid();
+    // one and a quarter turns clockwise on screen, 30 degrees a frame, 40 points from the middle
+    let at = |deg: f64| egui::pos2((mid.0 + 40.0 * deg.to_radians().cos()) as f32, (mid.1 + 40.0 * deg.to_radians().sin()) as f32);
+    let alt = egui::Modifiers::ALT;
+    let mut events = vec![egui::Event::ModifiersChanged(alt), egui::Event::PointerMoved(at(0.0)), left(at(0.0), true, alt)];
+    events.extend((1..=15).map(|k| egui::Event::PointerMoved(at(f64::from(k) * 30.0))));
+    events.push(left(at(450.0), false, alt));
+    events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    d.feed(events);
+    assert!(near(d.num("roll"), 450.0, 2.0), "roll {}", d.num("roll"));
+    assert_eq!((d.num("pan"), d.num("tilt"), d.num("fov")), (0.0, 0.0, 90.0), "nothing else moves");
+    assert_eq!(d.undo_len(), undo + 1, "one drag, one undo step");
+}

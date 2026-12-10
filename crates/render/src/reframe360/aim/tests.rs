@@ -195,3 +195,50 @@ fn an_unreachable_root_does_not_beat_an_exact_one() {
     let err = angle_between(world(start, from), world(Aim { pan, tilt, ..start }, to));
     assert!(err < 0.05, "{err} degrees off");
 }
+
+#[test]
+fn roll_goes_on_past_half_a_turn_and_more() {
+    // the pointer circles the centre one and a half times clockwise, 10 degrees a frame
+    let from = [100.0, 0.0];
+    let mut roll = 20.0;
+    for step in 1..=54 {
+        let a = f64::from(step * 10).to_radians();
+        let next = drag_roll_near(20.0, from, [100.0 * a.cos(), 100.0 * a.sin()], roll);
+        assert!((next - roll - 10.0).abs() < 1e-6, "step {step}: {roll} -> {next}");
+        roll = next;
+    }
+    assert!((roll - 560.0).abs() < 1e-6, "{roll}");
+    // and back the other way, through the start and beyond
+    for step in (-20..54).rev() {
+        let a = f64::from(step * 10).to_radians();
+        roll = drag_roll_near(20.0, from, [100.0 * a.cos(), 100.0 * a.sin()], roll);
+    }
+    assert!((roll - (20.0 - 200.0)).abs() < 1e-6, "{roll}");
+    // the pointer crossing the centre holds the last Roll instead of snapping back to the press
+    assert_eq!(drag_roll_near(20.0, from, [0.0, 0.0], 400.0), 400.0);
+}
+
+#[test]
+fn pan_keeps_going_round_when_the_drag_circles_straight_up() {
+    // looking almost straight up: the point straight up sits just above the window centre, and the
+    // pointer carries a scene point once round it
+    let start = aim(30.0, 80.0, 0.0, 90.0);
+    let pole = [0.0, -px(90.0, 10.0)];
+    let r = px(90.0, 25.0);
+    let at = |deg: f64| [pole[0] + r * deg.to_radians().sin(), pole[1] + r * deg.to_radians().cos()];
+    let from = at(0.0);
+    let (mut pan, mut biggest) = (start.pan, 0.0_f64);
+    for step in 1..=72 {
+        let to = at(f64::from(step * 5));
+        let (next, tilt) = drag_aim_near(start, from, to, HALF, pan);
+        assert!((-90.0..=90.0).contains(&tilt));
+        biggest = biggest.max((next - pan).abs());
+        pan = next;
+    }
+    // no frame jumps, and the whole circle is one whole turn of Pan, not none
+    assert!(biggest < 45.0, "a step of {biggest} degrees");
+    assert!(((pan - start.pan).abs() - 360.0).abs() < 1.0, "{pan}");
+    // the same last frame worked out from the press alone lands a whole turn away
+    let (wrapped, _) = drag_aim(start, from, at(355.0), HALF);
+    assert!((wrapped - start.pan).abs() < 180.0);
+}
