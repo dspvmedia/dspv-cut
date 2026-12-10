@@ -37,15 +37,29 @@ fn short_way(deg: f64) -> f64 {
     if d > 180.0 { d - 360.0 } else { d }
 }
 
+/// The angle equal to `deg` (a whole number of turns away) that is nearest `near`.
+fn nearest_turn(deg: f64, near: f64) -> f64 {
+    near + short_way(deg - near)
+}
+
+/// [`drag_aim_near`] for the first frame of a drag: Pan is taken the short way round from
+/// `start.pan`.
+pub fn drag_aim(start: Aim, from: [f64; 2], to: [f64; 2], half: f64) -> (f64, f64) {
+    drag_aim_near(start, from, to, half, start.pan)
+}
+
 /// The new Pan and Tilt, degrees, so that the scene point under `from` sits under `to`.
 ///
 /// `from` and `to` are pointer positions in the view window, in window pixels, origin at its
 /// centre, y down. `half` is half the window's longer side in the same pixels (what the effect
 /// calls `half`). The point lands exactly under `to` unless that would need a Tilt past straight up
-/// or down; then Tilt stops at 90 or -90. Pan is not wrapped: it moves by the short way round from
-/// `start.pan`, so 175 dragged 20 degrees further is 195. Any non-finite number, or a `half` that
-/// is not positive, returns the start Pan and Tilt.
-pub fn drag_aim(start: Aim, from: [f64; 2], to: [f64; 2], half: f64) -> (f64, f64) {
+/// or down; then Tilt stops at 90 or -90. Pan is not wrapped: of the equal Pans a whole turn apart
+/// it is the one nearest `near_pan`, the Pan this drag gave on the frame before (`start.pan` on the
+/// first). So 175 dragged 20 degrees further is 195, and a drag that circles straight up or down
+/// carries Pan on past half a turn from the press instead of jumping a whole turn back. A
+/// non-finite `near_pan` counts as `start.pan`. Any other non-finite number, or a `half` that is
+/// not positive, returns the start Pan and Tilt.
+pub fn drag_aim_near(start: Aim, from: [f64; 2], to: [f64; 2], half: f64, near_pan: f64) -> (f64, f64) {
     let same = (start.pan, start.tilt);
     let numbers = [start.pan, start.tilt, start.roll, start.fov, half];
     if !numbers.iter().all(|v| v.is_finite()) || !finite2(from) || !finite2(to) || half <= 0.0 {
@@ -89,24 +103,35 @@ pub fn drag_aim(start: Aim, from: [f64; 2], to: [f64; 2], half: f64) -> (f64, f6
     let (st, ct) = tilt.to_radians().sin_cos();
     let (x, z) = (u[0], -st * u[1] + ct * u[2]);
     let wanted = (d[0].atan2(d[2]) - x.atan2(z)).to_degrees();
-    let pan = start.pan + short_way(wanted - start.pan);
+    let pan = nearest_turn(wanted, if near_pan.is_finite() { near_pan } else { start.pan });
     if pan.is_finite() { (pan, tilt) } else { same }
 }
 
-/// Roll for an Option-drag: the start Roll plus the angle the pointer swept around the window's
-/// centre, degrees, clockwise positive (the window's y points down). The sweep takes the short
-/// way round. A pointer on the centre has no direction, and a non-finite number is no pointer:
-/// both return `start_roll`.
+/// [`drag_roll_near`] for the first frame of a drag: the sweep takes the short way round.
 pub fn drag_roll(start_roll: f64, from: [f64; 2], to: [f64; 2]) -> f64 {
+    drag_roll_near(start_roll, from, to, start_roll)
+}
+
+/// Roll for an Option-drag: the start Roll plus the angle the pointer swept around the window's
+/// centre, degrees, clockwise positive (the window's y points down). Of the equal Rolls a whole
+/// turn apart it is the one nearest `near_roll`, the Roll this drag gave on the frame before
+/// (`start_roll` on the first), so a drag can go on round past half a turn and more. A pointer on
+/// the centre has no direction, and a non-finite number is no pointer: both return `near_roll`
+/// (`start_roll` when that is not finite either, or when `start_roll` itself is not finite).
+pub fn drag_roll_near(start_roll: f64, from: [f64; 2], to: [f64; 2], near_roll: f64) -> f64 {
     const ON_CENTRE: f64 = 1e-9;
-    if !start_roll.is_finite() || !finite2(from) || !finite2(to) {
+    if !start_roll.is_finite() {
         return start_roll;
+    }
+    let near = if near_roll.is_finite() { near_roll } else { start_roll };
+    if !finite2(from) || !finite2(to) {
+        return near;
     }
     if from[0].hypot(from[1]) < ON_CENTRE || to[0].hypot(to[1]) < ON_CENTRE {
-        return start_roll;
+        return near;
     }
     let sweep = (to[1].atan2(to[0]) - from[1].atan2(from[0])).to_degrees();
-    start_roll + short_way(sweep)
+    nearest_turn(start_roll + sweep, near)
 }
 
 /// Field of View after `notches` wheel notches, 4 percent a notch, clamped to 30..=150 degrees.

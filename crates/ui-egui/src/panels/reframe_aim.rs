@@ -32,7 +32,7 @@
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use filmcraft_geom::{Affine, Vec2};
 use filmcraft_project::ClipId;
-use filmcraft_render::reframe360::aim::{Aim, drag_aim, drag_roll, wheel_fov};
+use filmcraft_render::reframe360::aim::{Aim, drag_aim_near, drag_roll_near, wheel_fov};
 use filmcraft_render::reframe360::{self, fill_scale, is_equirect};
 use serde_json::{Value, json};
 
@@ -90,6 +90,10 @@ struct Drag {
     half: f64,
     /// Where the button went down, in window pixels.
     from: [f64; 2],
+    /// The Pan and Roll the drag worked out on the frame before (the press values at first), before
+    /// Shift holds an axis: the next frame takes the turn nearest these, so a drag can carry Pan or
+    /// Roll past half a turn from the press.
+    near: [f64; 2],
     /// The pointer position of the last frame that wrote values.
     last: Pos2,
     /// Whether Shift was down in that frame.
@@ -269,6 +273,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) 
                     centre: a.centre,
                     half: a.half,
                     from: window(&inv, a.centre, p),
+                    near: [a.aim.pan, a.aim.roll],
                     last: p,
                     shift: false,
                     first: true,
@@ -291,7 +296,11 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) 
     {
         let cur = resp.interact_pointer_pos().unwrap_or(d.last);
         let shift = ui.input(|i| i.modifiers.shift);
-        let (now, moving) = values(&d, cur, shift);
+        let (now, moving, near) = values(&d, cur, shift);
+        if near != d.near {
+            d.near = near;
+            ui.data_mut(|m| m.insert_temp(drag_key(), d));
+        }
         // (also when only the Shift key changed, with the pointer still)
         if d.first || cur != d.last || shift != d.shift {
             let names: Vec<(&str, f64)> = match d.mode {
@@ -358,13 +367,17 @@ fn window(to_window: &Affine, centre: Vec2, p: Pos2) -> [f64; 2] {
 /// The view a drag gives with the pointer at `cur`, and which of Pan and Tilt it moves: every number
 /// comes from the press and `cur`. With `shift`, only the axis that moved more from the press value
 /// follows (neither, while the pointer has not moved); the other stays at its press value and is not
-/// moving.
-fn values(d: &Drag, cur: Pos2, shift: bool) -> (Aim, [bool; 2]) {
+/// moving. Pan and Roll take the turn nearest `d.near`; the third value is the new `near`.
+fn values(d: &Drag, cur: Pos2, shift: bool) -> (Aim, [bool; 2], [f64; 2]) {
     let to = window(&d.to_window, d.centre, cur);
     match d.mode {
-        Mode::Roll => (Aim { roll: drag_roll(d.start.roll, d.from, to), ..d.start }, [false; 2]),
+        Mode::Roll => {
+            let roll = drag_roll_near(d.start.roll, d.from, to, d.near[1]);
+            (Aim { roll, ..d.start }, [false; 2], [d.near[0], roll])
+        }
         Mode::Aim => {
-            let (pan, tilt) = drag_aim(d.start, d.from, to, d.half);
+            let (pan, tilt) = drag_aim_near(d.start, d.from, to, d.half, d.near[0]);
+            let near = [pan, d.near[1]];
             let (dp, dt) = ((pan - d.start.pan).abs(), (tilt - d.start.tilt).abs());
             let (pan, tilt, moving) = match shift {
                 true if dp == 0.0 && dt == 0.0 => (d.start.pan, d.start.tilt, [false; 2]),
@@ -372,7 +385,7 @@ fn values(d: &Drag, cur: Pos2, shift: bool) -> (Aim, [bool; 2]) {
                 true => (d.start.pan, tilt, [false, true]),
                 false => (pan, tilt, [true; 2]),
             };
-            (Aim { pan, tilt, ..d.start }, moving)
+            (Aim { pan, tilt, ..d.start }, moving, near)
         }
     }
 }
