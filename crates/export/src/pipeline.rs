@@ -61,6 +61,45 @@ impl Geometry {
     }
 }
 
+/// What the working images of all export renderers together may take. An effect on a layer keeps
+/// two `Rgba32Float` textures (16 bytes a pixel) of the layer's size per renderer; a 360 clip's
+/// 5760x2880 layer is about 265 MB a texture, and four renderers held 2.1 GB of them in a
+/// measured export. At 1 GiB, 1080p and UHD layers keep four renderers and a 5760x2880 layer
+/// gets two.
+const WORKING_IMAGE_BUDGET: u64 = 1 << 30;
+
+/// Bytes of the working textures one renderer can hold for a layer of `size`.
+fn working_image_bytes(size: (u32, u32)) -> u64 {
+    // (the pixel count of a u32 x u32 size fits in u64; the byte count saturates)
+    (u64::from(size.0) * u64::from(size.1)).max(1).saturating_mul(2 * 16)
+}
+
+/// How many GPU renderers an export builds: one per thread between two and four, reduced so that
+/// their working images for the largest layer stay within [`WORKING_IMAGE_BUDGET`]; never below one.
+fn renderer_count(threads: usize, largest_layer: (u32, u32)) -> usize {
+    let by_memory = WORKING_IMAGE_BUDGET / working_image_bytes(largest_layer);
+    threads.clamp(2, 4).min(usize::try_from(by_memory).unwrap_or(usize::MAX)).max(1)
+}
+
+/// The largest video source (by pixels) used by the sequence, nested sequences included. This is
+/// the biggest layer an effect could work on at source size: telling which clips are really kept
+/// at full size depends on their motion and effects, which the planner decides per frame.
+fn largest_layer(project: &Project, seq: &filmcraft_project::Sequence, depth: u32) -> (u32, u32) {
+    let mut best = (0u32, 0u32);
+    let area = |s: (u32, u32)| u64::from(s.0) * u64::from(s.1);
+    for item in seq.video_tracks.iter().flat_map(|t| &t.items) {
+        let size = match project.item(item.item).map(|i| &i.kind) {
+            // (a nested sequence's own size is covered by its tracks; depth bounds a damaged loop)
+            Some(filmcraft_project::ItemKind::Sequence(nested)) if depth < 8 => largest_layer(project, nested, depth + 1),
+            _ => project.source_size(item.item).unwrap_or_default(),
+        };
+        if area(size) > area(best) {
+            best = size;
+        }
+    }
+    best
+}
+
 /// GPU renderers shared by the export workers: a worker takes a free one for a frame and puts it
 /// back (a single renderer behind a mutex made the workers queue, GPU export ~20 % slower than CPU).
 struct RendererPool {
@@ -208,9 +247,10 @@ impl Pipeline {
         let renderer = if settings.gpu_rendering == GpuRendering::Off {
             None
         } else {
-            // Four renderers: as fast as one per worker (measured on 16 threads, where more only
-            // contend for memory bandwidth in the read-back), with a quarter of the GPU memory.
-            let count = rayon::current_num_threads().clamp(2, 4);
+            // Up to four renderers: as fast as one per worker (measured on 16 threads, where more
+            // only contend for memory bandwidth in the read-back), with a quarter of the GPU
+            // memory; fewer when the effects' working images are large.
+            let count = renderer_count(rayon::current_num_threads(), largest_layer(&project, q, 0).max((q.settings.width, q.settings.height)));
             let mut list = Vec::with_capacity(count);
             for _ in 0..count {
                 if let Some(r) = build_frame_renderer() {
@@ -571,5 +611,37 @@ mod overlay_budget_tests {
         let out = resample(&src, 6000, 1);
         assert_eq!((out.w, out.h), (6000, 1));
         assert!(out.px.iter().all(|v| (v - 0.5).abs() < 1e-4));
+    }
+}
+
+#[cfg(test)]
+mod renderer_count_tests {
+    use super::*;
+
+    #[test]
+    fn small_and_uhd_layers_keep_the_thread_based_count() {
+        assert_eq!(renderer_count(16, (1920, 1080)), 4);
+        assert_eq!(renderer_count(16, (3840, 2160)), 4);
+        assert_eq!(renderer_count(4, (3840, 2160)), 4);
+        assert_eq!(renderer_count(2, (1920, 1080)), 2);
+    }
+
+    #[test]
+    fn few_threads_keep_the_old_floor_of_two() {
+        assert_eq!(renderer_count(1, (1920, 1080)), 2);
+        assert_eq!(renderer_count(2, (1920, 1080)), 2);
+    }
+
+    #[test]
+    fn a_large_layer_gets_fewer_renderers() {
+        assert_eq!(renderer_count(16, (5760, 2880)), 2);
+        assert_eq!(renderer_count(16, (7680, 3840)), 1);
+        assert_eq!(renderer_count(2, (7680, 3840)), 1);
+    }
+
+    #[test]
+    fn a_huge_layer_still_gets_one() {
+        assert_eq!(renderer_count(16, (u32::MAX, u32::MAX)), 1);
+        assert_eq!(renderer_count(16, (0, 0)), 4);
     }
 }

@@ -84,6 +84,9 @@ pub struct GpuCompositor {
     accum_readback_buf: Option<(wgpu::Buffer, u64)>,
     uploads: HashMap<(usize, u32, u32), Uploaded>,
     clock: u64,
+    /// Frames uploaded since creation (tests check that a reused frame is not uploaded again).
+    #[cfg(test)]
+    uploads_created: usize,
     dummy: wgpu::TextureView,
     /// The effect stage (None on devices without compute shaders or storage textures: layers
     /// with effects are then rendered on the CPU here).
@@ -462,6 +465,8 @@ impl GpuCompositor {
             accum_readback_buf: None,
             uploads: HashMap::new(),
             clock: 0,
+            #[cfg(test)]
+            uploads_created: 0,
             dummy,
             fx,
             transition: transition::PushStage::new(device),
@@ -618,6 +623,10 @@ impl GpuCompositor {
             }
         };
         self.uploads.insert(key, up);
+        #[cfg(test)]
+        {
+            self.uploads_created += 1;
+        }
         // keep the most recent uploads (enough for several stacked layers + playback lookahead)
         if self.uploads.len() > 24 {
             let mut v: Vec<(u64, (usize, u32, u32))> = self.uploads.iter().map(|(k, u)| (u.last_used, *k)).collect();
@@ -1021,12 +1030,33 @@ impl GpuCompositor {
     /// read-back.
     pub fn render_export_prepared(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> Option<(u32, u32, Vec<f32>)> {
         let t = std::time::Instant::now();
+        // `clock` ticks on every upload, hit or miss, so anything used by this frame (transition
+        // inputs included, they render inside this call) ends up newer than this mark.
+        let frame_start = self.clock;
         self.render_plan(plan, prep, true, false);
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-composite-export") });
-        let size = self.copy_accumulator(&mut enc)?;
-        self.queue.submit([enc.finish()]);
-        export_renderer::timing::add_submit(t.elapsed());
-        self.map_accumulator(size)
+        let copied = self.copy_accumulator(&mut enc);
+        let out = copied.and_then(|size| {
+            self.queue.submit([enc.finish()]);
+            export_renderer::timing::add_submit(t.elapsed());
+            self.map_accumulator(size)
+        });
+        // An export never goes back to a frame it has rendered, so keep only what this frame used
+        // (a still used on every frame stays uploaded). Playback keeps its 24 recent uploads.
+        self.uploads.retain(|_, u| u.last_used > frame_start);
+        out
+    }
+
+    /// Uploaded frames held now.
+    #[cfg(test)]
+    pub(crate) fn uploads_held(&self) -> usize {
+        self.uploads.len()
+    }
+
+    /// Frames uploaded since this compositor was created.
+    #[cfg(test)]
+    pub(crate) fn uploads_created(&self) -> usize {
+        self.uploads_created
     }
 
     /// Run the effect stage of a layer alone: `frame` decoded into its working image and `fx`
