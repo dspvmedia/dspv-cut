@@ -838,3 +838,51 @@ fn accumulator_readback_retires_rejected_native_map() {
         "cleanup attempted to unmap an already rejected mapping"
     );
 }
+
+/// Two layers: a still reused on every frame and a "video" frame that is new each time (the
+/// upload cache is keyed by the pixel buffer's address).
+fn still_and_video_plan(still: &Arc<VideoFrame>) -> FramePlan {
+    FramePlan::Layers {
+        width: 16,
+        height: 16,
+        layers: vec![
+            PlanLayer::new(still.clone(), Affine::IDENTITY, 1.0, Blend::Normal),
+            PlanLayer::new(yuv_frame(16, 16), Affine::IDENTITY, 1.0, Blend::Normal),
+        ],
+    }
+}
+
+/// An export renderer keeps only what its last frame used: the still stays (uploaded once), the
+/// video frames of earlier times are released.
+#[test]
+fn export_frames_release_uploads_they_did_not_use() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let still = yuv_frame(16, 16);
+    let frames = 6;
+    for n in 1..=frames {
+        let plan = still_and_video_plan(&still);
+        c.render_export_prepared(&plan, None).expect("export frame");
+        assert_eq!(c.uploads_held(), 2, "frame {n}: only the two layers of the last frame stay");
+    }
+    // the still once, plus one video frame per export frame
+    assert_eq!(c.uploads_created(), 1 + frames, "the still is not uploaded again");
+}
+
+/// Playback and preview keep their recent uploads (the 24-entry trim) as before.
+#[test]
+fn playback_composites_keep_recent_uploads() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let still = yuv_frame(16, 16);
+    for n in 1..=30usize {
+        c.composite(&still_and_video_plan(&still));
+        assert_eq!(c.uploads_held(), (n + 1).min(24), "frame {n}");
+    }
+}
