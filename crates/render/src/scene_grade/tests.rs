@@ -21,6 +21,7 @@ fn neutral_cx(peak: Option<f32>) -> FxCtx<'static> {
     FxCtx {
         t: Tick::ZERO,
         px_scale: 1.0,
+        mask_scale: 1.0,
         seconds: 0.0,
         timecode: "",
         clip_name: "",
@@ -729,7 +730,7 @@ fn a_masked_scene_grade_does_not_take_over_the_roll_off() {
 #[test]
 fn the_plan_keeps_a_log_clip_with_a_scene_grade_on_the_gpu() {
     let (p, seq, map) = rig(log_frame(), Some(ColorSpace::NLogBt2020), Some(grade(&[("exposure", -1.0)])));
-    let plan = plan_frame(&p, seq, Tick::ZERO, RenderOptions::default(), &map);
+    let plan = plan_frame(&p, seq, Tick::ZERO, RenderOptions::default(), crate::plan::DeviceCaps::ALL, &map);
     let FramePlan::Layers { layers, .. } = &plan else { panic!("the layer fell back to the CPU image") };
     let layer = &layers[0];
     let fx = layer.fx.as_ref().expect("the scene grade runs as GPU effect ops, not on the CPU");
@@ -744,13 +745,13 @@ fn the_plan_keeps_a_log_clip_with_a_scene_grade_on_the_gpu() {
     let mut e = grade(&[("exposure", -1.0)]);
     e.params.get_mut("source").expect("source").value = ParamValue::Choice(SOURCE_NLOG);
     let (p2, seq2, map2) = rig(log_frame(), Some(ColorSpace::Rec709), Some(e));
-    let plan2 = plan_frame(&p2, seq2, Tick::ZERO, RenderOptions::default(), &map2);
+    let plan2 = plan_frame(&p2, seq2, Tick::ZERO, RenderOptions::default(), crate::plan::DeviceCaps::ALL, &map2);
     let FramePlan::Layers { layers: l2, .. } = &plan2 else { panic!("the override fell back to the CPU image") };
     assert_eq!(l2[0].input.as_ref().map(|t| t.source), Some(ColorSpace::NLogBt2020));
     assert_eq!(crate::plan::execute_cpu(&plan2).px, crate::plan::execute_cpu(&plan).px);
     // effects off: the ordinary transform, the roll-off at decode
     let off = RenderOptions { effects: false, ..RenderOptions::default() };
-    let plan3 = plan_frame(&p, seq, Tick::ZERO, off, &map);
+    let plan3 = plan_frame(&p, seq, Tick::ZERO, off, crate::plan::DeviceCaps::ALL, &map);
     let FramePlan::Layers { layers: l3, .. } = &plan3 else { panic!("CPU image") };
     assert!(l3[0].fx.is_none() && l3[0].input.as_ref().is_some_and(|t| t.deferred_tone_peak_nits().is_none()));
 }

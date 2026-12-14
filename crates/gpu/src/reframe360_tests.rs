@@ -25,6 +25,7 @@ fn cx(seq_size: (u32, u32)) -> FxCtx<'static> {
     FxCtx {
         t: Tick::ZERO,
         px_scale: 1.0,
+        mask_scale: 1.0,
         seconds: 0.0,
         timecode: "",
         clip_name: "",
@@ -173,7 +174,7 @@ fn gpu_matches_cpu() {
             assert!(p.active && op.gpu_ok(), "{label}");
             let mut cpu = cpu_image(w, h, &px);
             op.apply(&mut cpu);
-            let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, ops: vec![op.clone()] }).expect("effect image");
+            let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op.clone()] }).expect("effect image");
             assert_eq!(gpu.len(), cpu.px.len(), "{label}");
             let [x0, x1, y0, y1] = p.rect.map(|v| v as usize);
             let rect = [x0, x1.min(w as usize), y0, y1.min(h as usize)];
@@ -244,7 +245,7 @@ fn the_seam_wraps_like_the_cpu() {
         let rect = p.rect.map(|v| v as usize);
         let mut cpu = cpu_image(w, h, &px);
         op.apply(&mut cpu);
-        let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, ops: vec![op.clone()] }).expect("effect image");
+        let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op.clone()] }).expect("effect image");
         let red = |img: &[f32], x: usize, y: usize| img[(y * w as usize + x) * 4];
         let [x0, x1, y0, y1] = rect;
         let (mut steep, mut compared, mut worst) = (0usize, 0usize, 0f32);
@@ -292,8 +293,10 @@ fn the_full_pipeline_matches() {
         let m = Affine::translate(sw as f64 / 2.0, sh as f64 / 2.0)
             .then_apply(&Affine::scale(s, s))
             .then_apply(&Affine::translate(-(w as f64) / 2.0, -(h as f64) / 2.0));
-        let layer =
-            PlanLayer { fx: Some(Arc::new(LayerFx { size: (w, h), decimation: 1, ops: vec![op] })), ..PlanLayer::new(frame.clone(), m, 1.0, Blend::Normal) };
+        let layer = PlanLayer {
+            fx: Some(Arc::new(LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] })),
+            ..PlanLayer::new(frame.clone(), m, 1.0, Blend::Normal)
+        };
         let plan = FramePlan::Layers { width: sw as usize, height: sh as usize, layers: vec![layer] };
         let cpu = execute_cpu(&plan).over_black_rgba8();
         c.composite(&plan);
@@ -366,7 +369,7 @@ fn hostile_values_stay_off_the_gpu() {
         let op = FxOp::eval(&e, &cx((40, 60)), w as usize, h as usize).expect("op");
         let mut cpu = cpu_image(w, h, &src);
         op.apply(&mut cpu);
-        let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, ops: vec![op] }).expect("effect image");
+        let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] }).expect("effect image");
         let worst = cpu.px.iter().zip(&gpu).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
         assert!(worst < 5e-4, "difference {worst:.2e}");
     }

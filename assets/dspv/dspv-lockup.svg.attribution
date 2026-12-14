@@ -1,0 +1,8 @@
+asset:        dspv-lockup.svg
+title:        DSPV Media logo lockup (faceted turning iris and "DSPV Media"), dark ink, for light backgrounds
+author:       DSPV Media
+source:       original work, media/brand-assets/dspv-media/logo/dspv-lockup.svg in the DSPV monorepo (built by build_logo.py; text outlined, no font needed)
+license:      MIT OR Apache-2.0 (the image only; the DSPV name and logo are DSPV Media trademarks, which no licence here grants, see Apache-2.0 section 6)
+license-file: LICENSE-MIT
+added:        2026-12-13 by Claude (agent) for Drake Smith (DSPV Media)
+notes:        Shown in the About dialog and on Home in place of the ArtCraft wordmark, which a modified version may not keep. Replaces the dspv-wordmark PNG placeholders.

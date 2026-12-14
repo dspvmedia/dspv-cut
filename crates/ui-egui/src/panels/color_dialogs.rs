@@ -1,16 +1,69 @@
-//! Colour dialogs: Clip ▸ Modify ▸ Interpret Footage… (Color Management) and Sequence ▸ Color
-//! Management… (working space, wide gamut, Auto Tone Map Media). Each applies one engine command
-//! on OK, so it is a single undo step. Automation ids: `colorDialog.space.<id>`,
-//! `colorDialog.working.<id>`, `colorDialog.wideGamut`, `colorDialog.autoToneMap`,
-//! `colorDialog.ok`, `colorDialog.cancel`.
+//! Colour management forms for footage and sequences.
 
-use filmcraft_color::{ColorSpace, WorkingSpace};
+use craft::ui::contract::Bind;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use filmcraft_color::{ColorSpace, HlgSdr, WorkingSpace};
 use serde_json::{Value, json};
 
+use super::command_forms::{self, Accepted, ActionDone, FormOwner};
 use crate::FilmcraftApp;
-use crate::state::ColorDialog;
 
-pub fn open_interpret(app: &mut FilmcraftApp, params: &Value) {
+const KEY: &str = "colorDialog";
+
+enum ColorForm {
+    /// The items, and (DSPV) the quarter turns the first one had when the form opened: `rotation` is sent only when
+    /// another is picked, so OK on a colour change leaves every item's turn as it is.
+    Interpret(Vec<u64>, u32),
+    /// The sequence the form shows, as the document epoch and active sequence it opened on: `sequence.colorSettings`
+    /// writes to the active sequence, so the form closes when that changes rather than write its values to another.
+    Sequence(u64, Option<filmcraft_engine::project::ItemId>),
+}
+
+impl ColorForm {
+    /// A sequence form whose sequence is no longer the one `sequence.colorSettings` would write to.
+    fn stale(&self, app: &FilmcraftApp) -> bool {
+        matches!(self, Self::Sequence(epoch, seq) if *epoch != app.session.document_epoch || *seq != app.session.state.active_sequence)
+    }
+}
+
+impl FormOwner for ColorForm {
+    fn each_pass(&mut self, app: &mut FilmcraftApp, _: &egui::Context, _: &mut HostedParamDialog) -> ActionDone {
+        if self.stale(app) { ActionDone::Close } else { ActionDone::Stay }
+    }
+
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        if self.stale(app) {
+            return Accepted::Close;
+        }
+        let fields = &result.fields;
+        let (command, params) = match self {
+            Self::Interpret(items, turned) => {
+                let mut params = json!({"items": items, "colorSpace": fields.text("space").unwrap_or("auto")});
+                // DSPV (ac07523c2): footage stored on its side, e.g. Nikon N-RAW and its camera proxy
+                if let Some(deg) = fields.text("rotation").and_then(|d| d.parse::<u32>().ok()).filter(|d| d != turned) {
+                    params["rotation"] = json!(deg);
+                }
+                ("clip.interpretFootage", params)
+            }
+            Self::Sequence(..) => (
+                "sequence.colorSettings",
+                json!({
+                    "workingSpace": fields.text("working"),
+                    "wideGamut": fields.bool("wideGamut"),
+                    "autoToneMap": fields.bool("autoToneMap"),
+                    "hlgSdr": fields.text("hlgSdr")
+                }),
+            ),
+        };
+        match app.session.execute(command, params) {
+            Ok(_) => Accepted::Close,
+            Err(error) => Accepted::Refused(error.to_string()),
+        }
+    }
+}
+
+/// Opens colour interpretation for the requested or selected items.
+pub fn open_interpret(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
     let items: Vec<u64> = match params.get("items").and_then(Value::as_array) {
         Some(a) => a.iter().filter_map(Value::as_u64).collect(),
         None => {
@@ -25,130 +78,52 @@ pub fn open_interpret(app: &mut FilmcraftApp, params: &Value) {
             v
         }
     };
-    let current = items
-        .first()
-        .and_then(|i| app.session.execute("media.colorInfo", json!({"item": i})).ok())
-        .and_then(|v| v["override"].as_str().map(str::to_string))
-        .unwrap_or_else(|| "auto".into());
-    app.ui.color_dialog = Some(ColorDialog::Interpret { items, color_space: current, rotation: None });
-}
-
-pub fn open_sequence(app: &mut FilmcraftApp) {
-    let c = app.session.active_sequence().map(|q| q.settings.color).unwrap_or(filmcraft_color::ColorPipeline::REC709);
-    app.ui.color_dialog = Some(ColorDialog::Sequence { working_space: c.working.id().into(), wide_gamut: c.wide_gamut, auto_tone_map: c.auto_tone_map });
-}
-
-fn radio(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: &str, selected: bool, label: &str) -> bool {
-    let r = ui.radio(selected, label);
-    app.auto.add(id, r.rect, label);
-    r.clicked()
-}
-
-fn buttons(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> (bool, bool) {
-    let mut out = (false, false);
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        let c = ui.button(tl!("Cancel"));
-        app.auto.add("colorDialog.cancel", c.rect, "Cancel");
-        let o = ui.button(tl!("OK"));
-        app.auto.add("colorDialog.ok", o.rect, "OK");
-        out = (o.clicked(), c.clicked());
+    let info = items.first().and_then(|i| app.session.execute("media.colorInfo", json!({"item": i})).ok());
+    let current = info.as_ref().and_then(|v| v["override"].as_str()).unwrap_or("auto").to_owned();
+    let detected = info.as_ref().and_then(|v| v["detectedLabel"].as_str()).unwrap_or("—");
+    // DSPV: the rotation the first item has now; generated clips have none to set
+    let turned = info.as_ref().and_then(|v| v["rotation"].as_u64()).and_then(|d| u32::try_from(d).ok()).unwrap_or(0);
+    let rotatable = info.as_ref().and_then(|v| v["rotatable"].as_bool()).unwrap_or(false);
+    let n = items.len();
+    let heading = if n == 1 { tlf!("Color Management · {n} item", n) } else { tlf!("Color Management · {n} items", n) };
+    let detected = tlf!("Media colour space (from file metadata): {detected}", detected);
+    let mut options = vec![("auto".into(), tl!("Use file metadata").into())];
+    options.extend(ColorSpace::ALL.iter().map(|c| (c.id().to_owned(), c.label().into())));
+    let mut rows = vec![
+        Param::section(heading),
+        Param::content_line("detected", detected),
+        // Production's list scrolled in a view about a dozen spaces high, so the dialog stayed compact (row 1589).
+        Param::new("space", tl!("Override media colour space:"), ParamKind::radio(options, Some(current))).options_scroll_after(12),
+    ];
+    if rotatable {
+        let turns = [(0u32, tl!("As stored")), (90, tl!("90° clockwise")), (180, tl!("180°")), (270, tl!("90° counter-clockwise"))];
+        let turns = turns.iter().map(|(deg, label)| (deg.to_string(), (*label).into())).collect();
+        rows.push(Param::section(tl!("Rotation")));
+        rows.push(Param::content_line("rotationHint", tl!("For footage stored on its side. The clip and its proxy turn together.")));
+        rows.push(Param::new("rotation", tl!("Rotation"), ParamKind::radio(turns, Some(turned.to_string()))));
+    }
+    let form = HostedParamDialog::command(ctx, KEY, DialogFields::new(), move |fields| {
+        ParamDialog::command(KEY, tl!("Interpret Footage"), rows.clone()).values(Bind::bound(fields))
     });
-    out
+    command_forms::open(app, ctx, form, Box::new(ColorForm::Interpret(items, turned)))?;
+    Ok(json!({"dialog": "interpretFootage"}))
 }
 
-pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let Some(mut d) = app.ui.color_dialog.clone() else { return };
-    let mut open = true;
-    let mut apply: Option<(&'static str, Value)> = None;
-    let mut close = false;
-    match &mut d {
-        ColorDialog::Interpret { items, color_space, rotation } => {
-            let info = items.first().and_then(|i| app.session.execute("media.colorInfo", json!({"item": i})).ok()).unwrap_or(Value::Null);
-            let detected = info["detectedLabel"].as_str().map_or_else(|| "—".into(), str::to_string);
-            // the rotation the first item has now, shown until another is picked; generated clips have none to set
-            let turned = rotation.unwrap_or_else(|| info["rotation"].as_u64().and_then(|d| u32::try_from(d).ok()).unwrap_or(0));
-            let rotatable = info["rotatable"].as_bool().unwrap_or(false);
-            let n = items.len();
-            egui::Window::new(tl!("Interpret Footage"))
-                .id(egui::Id::unique("Interpret Footage"))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(380.0)
-                .show(ctx, |ui| {
-                    ui.label(
-                        egui::RichText::new(if n == 1 { tlf!("Color Management · {n} item", n) } else { tlf!("Color Management · {n} items", n) }).strong(),
-                    );
-                    ui.label(tlf!("Media colour space (from file metadata): {detected}", detected));
-                    ui.add_space(4.0);
-                    ui.label(tl!("Override media colour space:"));
-                    if radio(app, ui, "colorDialog.space.auto", color_space == "auto", tl!("Use file metadata")) {
-                        *color_space = "auto".into();
-                    }
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                        for cs in ColorSpace::ALL {
-                            if radio(app, ui, &format!("colorDialog.space.{}", cs.id()), color_space == cs.id(), cs.label()) {
-                                *color_space = cs.id().into();
-                            }
-                        }
-                    });
-                    if rotatable {
-                        ui.add_space(6.0);
-                        ui.label(egui::RichText::new(tl!("Rotation")).strong());
-                        ui.label(tl!("For footage stored on its side. The clip and its proxy turn together."));
-                        ui.horizontal(|ui| {
-                            for (deg, label) in [(0u32, tl!("As stored")), (90, tl!("90° clockwise")), (180, tl!("180°")), (270, tl!("90° counter-clockwise"))]
-                            {
-                                if radio(app, ui, &format!("colorDialog.rotation.{deg}"), turned == deg, label) {
-                                    *rotation = Some(deg);
-                                }
-                            }
-                        });
-                    }
-                    let (ok, cancel) = buttons(app, ui);
-                    if ok {
-                        let mut params = json!({"items": items, "colorSpace": color_space});
-                        if let Some(deg) = *rotation {
-                            params["rotation"] = json!(deg);
-                        }
-                        apply = Some(("clip.interpretFootage", params));
-                    }
-                    close = ok || cancel;
-                });
-        }
-        ColorDialog::Sequence { working_space, wide_gamut, auto_tone_map } => {
-            egui::Window::new(tl!("Sequence Color Management"))
-                .id(egui::Id::unique("Sequence Color Management"))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(340.0)
-                .show(ctx, |ui| {
-                    ui.label(egui::RichText::new(tl!("Working Color Space")).strong());
-                    for w in WorkingSpace::ALL {
-                        if radio(app, ui, &format!("colorDialog.working.{}", w.id()), working_space == w.id(), w.label()) {
-                            *working_space = w.id().into();
-                        }
-                    }
-                    ui.add_space(4.0);
-                    let r = ui.checkbox(wide_gamut, tl!("Wide gamut color (composite in BT.2020)"));
-                    app.auto.add("colorDialog.wideGamut", r.rect, "Wide gamut");
-                    let r = ui.checkbox(auto_tone_map, tl!("Auto tone map media (HDR and log into SDR)"));
-                    app.auto.add("colorDialog.autoToneMap", r.rect, "Auto tone map");
-                    let (ok, cancel) = buttons(app, ui);
-                    if ok {
-                        apply =
-                            Some(("sequence.colorSettings", json!({"workingSpace": working_space, "wideGamut": *wide_gamut, "autoToneMap": *auto_tone_map})));
-                    }
-                    close = ok || cancel;
-                });
-        }
-    }
-    app.ui.color_dialog = if close || !open { None } else { Some(d) };
-    if let Some((cmd, p)) = apply
-        && let Err(e) = app.session.execute(cmd, p)
-    {
-        app.ui.status = e.to_string();
-    }
+/// Opens the active sequence's colour management form.
+pub fn open_sequence(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
+    let c = app.session.active_sequence().map(|q| q.settings.color).unwrap_or(filmcraft_color::ColorPipeline::REC709);
+    let options = WorkingSpace::ALL.iter().map(|w| (w.id().to_owned(), w.label().into())).collect();
+    let hlg_options = HlgSdr::ALL.iter().map(|h| (h.id().to_owned(), h.label().into())).collect();
+    let rows = vec![
+        Param::new("working", tl!("Working Color Space"), ParamKind::radio(options, Some(c.working.id().into()))),
+        Param::new("wideGamut", tl!("Wide gamut color (composite in BT.2020)"), ParamKind::bool(c.wide_gamut)),
+        Param::new("autoToneMap", tl!("Auto tone map media (HDR and log into SDR)"), ParamKind::bool(c.auto_tone_map)),
+        Param::new("hlgSdr", tl!("HLG to SDR conversion:"), ParamKind::radio(hlg_options, Some(c.hlg_sdr.id().into()))),
+    ];
+    let form = HostedParamDialog::command(ctx, KEY, DialogFields::new(), move |fields| {
+        ParamDialog::command(KEY, tl!("Sequence Color Management"), rows.clone()).values(Bind::bound(fields))
+    });
+    let owner = ColorForm::Sequence(app.session.document_epoch, app.session.state.active_sequence);
+    command_forms::open(app, ctx, form, Box::new(owner))?;
+    Ok(json!({"dialog": "sequenceColor"}))
 }

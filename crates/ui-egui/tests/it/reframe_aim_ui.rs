@@ -34,9 +34,16 @@ struct Driver {
 impl Driver {
     fn new(session: Session) -> Self {
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
         // frames 1/60 s apart, as the other monitor tests
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000).build_eframe(move |_cc| app);
+        let harness = Harness::builder()
+            .with_size(egui::vec2(1600.0, 980.0))
+            .with_step_dt(1.0 / 60.0)
+            .with_max_steps(10_000)
+            .with_os(egui::os::OperatingSystem::from_target_os())
+            .build_eframe(move |cc| {
+                filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+                FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx)
+            });
         let mut d = Driver { harness, tx, clip: 0, fx: 0 };
         d.frames(4);
         d.ok("ui.set", json!({"workspace": "Effects"}));
@@ -100,6 +107,10 @@ impl Driver {
     fn find(&mut self, id: &str) -> Option<[f64; 4]> {
         let v = self.ok("ui.elements", json!({"prefix": id}));
         let e = v.as_array().unwrap().iter().find(|e| e["id"] == id)?.clone();
+        // a node the access tree keeps without bounds is not on the screen this frame
+        if e["rect"].is_null() {
+            return None;
+        }
         let r: Vec<f64> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
         Some([r[0], r[1], r[2], r[3]])
     }

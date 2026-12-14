@@ -1,5 +1,4 @@
-DSPV placeholder art (our own). Replace with the real DSPV mark when it exists.
-dspv-wordmark.png (dark ink) and dspv-wordmark-white.png (light ink) stand in for the ArtCraft wordmark,
-which a modified version may not keep. crates/ui-egui/src/brand.rs compiles them in.
-They are drawn by projects/dspv-craft-suite/templates/wordmark/make-wordmark.py in the DSPV monorepo,
-with this repository's assets/fonts/Inter-Bold.ttf.
+The DSPV Media logo (our own), shown in About and on Home in place of the ArtCraft wordmark, which a
+modified version may not keep. dspv-lockup.svg (dark ink) and dspv-lockup-reversed.svg (light ink) are
+copies of media/brand-assets/dspv-media/logo/ in the DSPV monorepo (built there by build_logo.py, text
+outlined). crates/ui-egui/src/panels/about.rs and panels/home.rs compile them in.

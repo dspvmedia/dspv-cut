@@ -17,6 +17,7 @@ fn cx(peak: Option<f32>) -> FxCtx<'static> {
     FxCtx {
         t: Tick::ZERO,
         px_scale: 1.0,
+        mask_scale: 1.0,
         seconds: 0.0,
         timecode: "",
         clip_name: "",
@@ -109,7 +110,7 @@ fn scene_grade_gpu_op_matches_the_cpu_reference() {
         assert!(op.gpu_ok(), "{params:?}");
         let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
         op.apply(&mut cpu);
-        let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, ops: vec![op] }).expect("effect image");
+        let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] }).expect("effect image");
         let mut worst = 0f32;
         for (a, b) in cpu.px.iter().zip(&gpu) {
             assert!(b.is_finite(), "{params:?} {peak:?}: non-finite GPU value");
@@ -139,7 +140,7 @@ fn scene_grade_composited_gpu_picture_is_within_one_code_of_the_cpu() {
     for (params, peak) in settings() {
         let op = FxOp::eval(&grade(&params), &cx(peak), w as usize, h as usize).expect("op");
         let layer = PlanLayer {
-            fx: Some(Arc::new(LayerFx { size: (w, h), decimation: 1, ops: vec![op] })),
+            fx: Some(Arc::new(LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] })),
             ..PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal)
         };
         let plan = FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![layer] };
@@ -200,7 +201,7 @@ fn a_neutral_scene_grade_is_todays_picture_on_every_log_space() {
             height: h as usize,
             layers: vec![PlanLayer {
                 input: Some(scene_t),
-                fx: Some(Arc::new(LayerFx { size: (w, h), decimation: 1, ops: vec![op] })),
+                fx: Some(Arc::new(LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] })),
                 ..PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal)
             }],
         };
@@ -234,7 +235,7 @@ fn a_neutral_scene_grade_leaves_an_sdr_source_alone() {
         width: w as usize,
         height: h as usize,
         layers: vec![PlanLayer {
-            fx: Some(Arc::new(LayerFx { size: (w, h), decimation: 1, ops: vec![op] })),
+            fx: Some(Arc::new(LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] })),
             ..PlanLayer::new(frame, Affine::IDENTITY, 1.0, Blend::Normal)
         }],
     };

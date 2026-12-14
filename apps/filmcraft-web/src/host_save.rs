@@ -1,6 +1,6 @@
 //! When the editor runs inside the DSPV hub, the page around it decides where a project is saved
 //! (pure rules here, so they are tested natively in `tests/host_save.rs`; the JavaScript calls
-//! live in [`crate::host`]).
+//! live in `dspv_host`).
 //!
 //! Without a host page the editor keeps its old behaviour: Save writes `/projects/<name>` in
 //! memory and the browser downloads it.
