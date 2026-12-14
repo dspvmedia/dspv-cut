@@ -169,7 +169,7 @@ mod tests {
         session.execute("file.openDemoProject", json!({})).unwrap();
         let ctx = egui::Context::default();
         let (link, device) = Link::pair();
-        let mut app = FilmcraftApp::new(session).with_speed_editor(link);
+        let mut app = FilmcraftApp::new(session, &ctx).with_speed_editor(link);
         app.audio = None;
         app.ui.focused = crate::dock::PanelKind::Timeline;
         let send = |e: Event| device.events.send(e).unwrap();

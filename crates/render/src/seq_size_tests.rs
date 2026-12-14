@@ -82,7 +82,7 @@ fn cpu_and_gpu_plan_give_effects_the_same_sequence_size() {
     // the GPU plan (`plan_frame`)
     let (p, seq, map) = project((1082, 1922), false);
     assert!(!seen((1082, 1922)));
-    let plan = plan::plan_frame(&p, seq, t, opts, &map);
+    let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
     assert!(matches!(plan, plan::FramePlan::Layers { .. }), "the clip stays on the GPU path, so the plan builds the effect context");
     assert!(seen((1082, 1922)), "plan_frame hands the effect the sequence size");
 }

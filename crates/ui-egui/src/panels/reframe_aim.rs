@@ -37,8 +37,7 @@ use filmcraft_render::reframe360::{self, fill_scale, is_equirect};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::panels::graphics::frame_to_screen;
-use crate::panels::transform_handles::{inside, selected_effect};
+use crate::panels::transform_handles::selected_effect;
 use crate::state::Tool;
 
 /// The `merge` key of a drag's changes: one undo step, whichever parameters the drag changes.
@@ -106,6 +105,65 @@ struct Drag {
     /// The egui frame the overlay last saw this drag on: a drag the overlay did not see for a frame
     /// (the eyedropper took the picture, say) is stale.
     seen: u64,
+}
+
+/// Whether `p` is inside the convex quadrilateral `quad`.
+fn inside(quad: &[Pos2; 4], p: Pos2) -> bool {
+    let sides = quad.iter().zip(quad.iter().cycle().skip(1)).map(|(a, b)| (*b - *a).x * (p - *a).y - (*b - *a).y * (p - *a).x);
+    let (mut pos, mut neg) = (false, false);
+    for s in sides {
+        pos |= s > 0.0;
+        neg |= s < 0.0;
+    }
+    pos != neg
+}
+
+/// Frame pixels → screen for the picture `pic` showing a `frame`-sized frame.
+fn frame_to_screen(pic: Rect, frame: (u32, u32)) -> Affine {
+    let (kx, ky) = (pic.width() as f64 / frame.0.max(1) as f64, pic.height() as f64 / frame.1.max(1) as f64);
+    Affine::translate(pic.min.x as f64, pic.min.y as f64).then_apply(&Affine::scale(kx, ky))
+}
+
+/// This frame's wheel: scroll in points (lines and pages converted), the pinch factor, and whether
+/// Cmd (or Ctrl), Option or Shift was held for any of it.
+struct WheelInput {
+    delta: egui::Vec2,
+    pinch: f32,
+    modified: bool,
+}
+
+fn wheel_input(ctx: &egui::Context) -> WheelInput {
+    ctx.input(|i| {
+        let mut w = WheelInput { delta: egui::Vec2::ZERO, pinch: 1.0, modified: false };
+        for e in &i.events {
+            match e {
+                egui::Event::MouseWheel { unit, delta, modifiers, .. } => {
+                    let points = match unit {
+                        egui::MouseWheelUnit::Point => 1.0,
+                        egui::MouseWheelUnit::Line => 40.0,
+                        egui::MouseWheelUnit::Page => 400.0,
+                    };
+                    if delta.x.is_finite() && delta.y.is_finite() {
+                        w.delta += *delta * points;
+                    }
+                    w.modified |= modifiers.command || modifiers.mac_cmd || modifiers.ctrl || modifiers.alt || modifiers.shift;
+                }
+                egui::Event::Zoom(z) if z.is_finite() && *z > 0.0 => w.pinch *= *z,
+                _ => {}
+            }
+        }
+        w
+    })
+}
+
+/// Takes this frame's wheel away from the monitor's canvas, which zooms with it: called when
+/// [`AimFrame::taken_wheel`], before the canvas reads its input, so the wheel is Field of View's
+/// alone. Only an unmodified wheel is ever taken ([`aim_frame`]), so nothing else is lost.
+pub fn take_wheel(ctx: &egui::Context) {
+    ctx.input_mut(|i| {
+        i.events.retain(|e| !matches!(e, egui::Event::MouseWheel { .. }));
+        i.smooth_scroll_delta = egui::Vec2::ZERO;
+    });
 }
 
 fn screen_point(m: &Affine, v: Vec2) -> Pos2 {
@@ -182,8 +240,8 @@ pub fn aim_frame(app: &FilmcraftApp, ui: &egui::Ui, pic: Rect, frame: (u32, u32)
     let active = active(app, pic, frame);
     let notches = active.as_ref().and_then(|a| {
         let live = live_drag(ui, a.sel).is_some();
-        let w = crate::panels::timeline::wheel_input(ui.ctx());
-        if (w.pinch - 1.0).abs() > 1e-4 || w.command || w.alt || w.shift {
+        let w = wheel_input(ui.ctx());
+        if (w.pinch - 1.0).abs() > 1e-4 || w.modified {
             return None;
         }
         let area = a.rect.intersect(ui.clip_rect());
@@ -241,7 +299,6 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) 
         clear(ui);
         return true;
     }
-    app.auto.add("program.reframe.area", area, "Aim 360 view");
     // playback started in the middle of a drag ends it: the playhead would move under every write,
     // and nothing is written for this frame's wheel either
     let ended = app.playback.playing && live_drag(ui, a.sel).is_some();
@@ -252,6 +309,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) 
         wheel(app, ui, &a, af.notches);
     }
     let resp = ui.interact(area, drag_key().with("area"), Sense::click_and_drag());
+    keyed(ui.ctx(), resp.id, area, "program.reframe.area", "Aim 360 view");
     let left = egui::PointerButton::Primary;
 
     // a press on the picture while playing stops playback, so the drag aims the frame that shows
@@ -325,15 +383,43 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, af: AimFrame) 
             ui.data_mut(|m| m.insert_temp(drag_key(), d));
         }
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-        readout(app, ui, &a, &d, now, area, cur);
+        readout(ui, &a, &d, now, area, cur);
     } else if resp.hovered() && resp.hover_pos().is_some_and(|p| inside(&a.quad, p)) {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
     }
     if resp.drag_stopped() {
         clear(ui);
     }
-    crate::panels::effect_controls::run(app, ui.ctx(), actions);
+    run(app, ui.ctx(), actions);
     true
+}
+
+/// Runs the overlay's `effects.setParam` changes: those made while the button is down share one undo step, which the
+/// first change of each press begins, as Effect Controls' drags did (upstream's `effect_controls::run`, kept here since
+/// upstream moved its own controls to the craft value editors). Each change keeps the overlay's `merge` key.
+fn run(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<(String, Value)>) {
+    let (down, press) = ctx.input(|i| (i.pointer.any_down(), i.pointer.press_start_time()));
+    let key = drag_key().with("step");
+    let begun = ctx.data(|d| d.get_temp::<Option<f64>>(key)).flatten();
+    let mut wrote = false;
+    for (cmd, mut p) in actions {
+        if cmd == "effects.setParam" && down {
+            if p.get("merge").is_none() {
+                p["merge"] = json!(true);
+            }
+            // only the first write of a frame begins the step: Pan and Tilt are sent together
+            p["begin"] = json!(begun != press && !wrote);
+            wrote = true;
+        }
+        if let Err(e) = app.session.execute(&cmd, p) {
+            app.ui.status = e.to_string();
+        }
+    }
+    if down && (wrote || begun.is_some()) {
+        ctx.data_mut(|d| d.insert_temp(key, press));
+    } else if !down {
+        ctx.data_mut(|d| d.remove::<Option<f64>>(key));
+    }
 }
 
 /// The drag in progress for `sel`, if it is still one: the primary button is down and the overlay
@@ -393,7 +479,7 @@ fn values(d: &Drag, cur: Pos2, shift: bool) -> (Aim, [bool; 2], [f64; 2]) {
 /// A small readout beside the pointer while dragging: Pan, Tilt, Roll and Field of View to one
 /// decimal, with a key mark on each parameter the drag is keying (one with keyframes that the drag
 /// writes).
-fn readout(app: &mut FilmcraftApp, ui: &egui::Ui, a: &Active, d: &Drag, now: Aim, area: Rect, cur: Pos2) {
+fn readout(ui: &egui::Ui, a: &Active, d: &Drag, now: Aim, area: Rect, cur: Pos2) {
     const ROW: f32 = 15.0;
     const WIDTH: f32 = 128.0;
     const KEY: f32 = 11.0;
@@ -412,8 +498,11 @@ fn readout(app: &mut FilmcraftApp, ui: &egui::Ui, a: &Active, d: &Drag, now: Aim
         at.y = cur.y - 18.0 - size.y;
     }
     let r = Rect::from_min_size(at, size);
-    app.auto.add("program.reframe.readout", r, "Pan, Tilt, Roll, Field of View");
-    let accent = app.tokens.accent;
+    let readout = ui.interact(r, drag_key().with("readout"), Sense::hover());
+    keyed(ui.ctx(), readout.id, r, "program.reframe.readout", "Pan, Tilt, Roll, Field of View");
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let sx = craft::ui::style::StyleCx::of_env(ui.ctx(), &env);
+    let accent = sx.color(sx.tokens.color.accent.solid).egui();
     let painter = ui.painter().with_clip_rect(ui.clip_rect().union(r));
     painter.rect_filled(r, 3.0, Color32::from_black_alpha(190));
     let font = egui::FontId::monospace(11.0);
@@ -431,4 +520,15 @@ fn readout(app: &mut FilmcraftApp, ui: &egui::Ui, a: &Active, d: &Drag, now: Aim
         painter.text(pos2(r.min.x + KEY + 4.0, y), egui::Align2::LEFT_CENTER, name, font.clone(), Color32::from_gray(190));
         painter.text(pos2(r.max.x - 6.0, y), egui::Align2::RIGHT_CENTER, format!("{v:.1}\u{b0}"), font.clone(), Color32::WHITE);
     }
+}
+
+/// Gives the widget `id` at `rect` its automation key, name and bounds in the access tree, where `ui.elements` and
+/// agents look up an element (upstream moved them from the app's own registry to craft's access tree): the key is the
+/// node's author id. egui sets bounds only for a widget that reports its info, so they are set here, in points as egui's.
+fn keyed(ctx: &egui::Context, id: egui::Id, rect: Rect, key: &str, label: &str) {
+    ctx.accesskit_node_builder(id, |node| {
+        node.set_author_id(key);
+        node.set_label(label);
+        node.set_bounds(egui::accesskit::Rect { x0: rect.min.x.into(), y0: rect.min.y.into(), x1: rect.max.x.into(), y1: rect.max.y.into() });
+    });
 }

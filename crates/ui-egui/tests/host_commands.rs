@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use filmcraft_engine::Session;
-use filmcraft_ui_egui::{FilmcraftApp, HostCommand, menus};
+use filmcraft_ui_egui::{FilmcraftApp, HostCommand, menu_model, menus};
 use serde_json::{Value, json};
 
 fn command() -> HostCommand {
@@ -14,10 +14,10 @@ fn command() -> HostCommand {
 
 #[test]
 fn a_host_command_is_in_the_menu_tree_and_a_plain_editor_has_none() {
-    let mut app = FilmcraftApp::new(Session::default());
-    assert!(!menus::menu_items(&app).iter().any(|i| i.id == "host.publish"));
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
+    assert!(!menu_model::list(&menu_model::build(&app)).iter().any(|i| i.id == "host.publish"));
     app.hooks.host_commands = vec![command()];
-    let items = menus::menu_items(&app);
+    let items = menu_model::list(&menu_model::build(&app));
     let item = items.iter().find(|i| i.id == "host.publish").expect("the host command is in the menu");
     assert_eq!((item.label.as_str(), item.path.as_slice(), item.enabled), ("Publish", ["File".to_string()].as_slice(), true));
     // the editor's own menus are untouched
@@ -26,7 +26,7 @@ fn a_host_command_is_in_the_menu_tree_and_a_plain_editor_has_none() {
 
 #[test]
 fn running_it_calls_the_hook_with_the_app_and_keeps_the_hook() {
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.hooks.host_commands = vec![command()];
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&calls);
@@ -45,7 +45,7 @@ fn running_it_calls_the_hook_with_the_app_and_keeps_the_hook() {
 
 #[test]
 fn a_refusal_from_the_hook_goes_to_the_status_line_and_a_missing_hook_is_an_error() {
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.hooks.host_commands = vec![command()];
     let ctx = egui::Context::default();
     assert!(menus::invoke(&mut app, &ctx, "host.publish", json!({})).is_err(), "no hook: the command says it is not available");
@@ -56,7 +56,7 @@ fn a_refusal_from_the_hook_goes_to_the_status_line_and_a_missing_hook_is_an_erro
 
 #[test]
 fn an_id_that_is_not_a_host_command_never_reaches_the_hook() {
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.hooks.host_commands = vec![command()];
     let touched = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&touched);

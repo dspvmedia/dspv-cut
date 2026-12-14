@@ -201,6 +201,7 @@ fn an_old_scene_grade_takes_the_lens_falloff() {
         let cx = filmcraft_render::effects::FxCtx {
             t: filmcraft_time::Tick::ZERO,
             px_scale: 1.0,
+            mask_scale: 1.0,
             seconds: 0.0,
             timecode: "",
             clip_name: "",

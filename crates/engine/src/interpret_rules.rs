@@ -455,7 +455,7 @@ pub fn validate(mut rules: Vec<InterpretRule>) -> std::result::Result<Vec<Interp
 }
 
 fn spec(id: &'static str, label: &'static str, params: &'static str, run: fn(&mut Session, &Value) -> Result<Value>) -> CommandSpec {
-    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: always, run, journal: false }
+    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: always, run, journal: false, named: crate::commands::NamedKeys::NONE }
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -471,6 +471,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: always,
             run: apply_rules,
             journal: true,
+            // filled in from `params` by `command_specs`, as for every command
+            named: crate::commands::NamedKeys::NONE,
         },
     ]
 }
