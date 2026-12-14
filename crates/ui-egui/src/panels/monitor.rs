@@ -180,6 +180,19 @@ struct PicturePass<'a> {
     name: &'a str,
 }
 
+/// DSPV: the 360 Reframe aim overlay decides once per frame where its view window is (`pic`, the picture on screen when the
+/// Program monitor may aim) and whether a plain wheel over it is Field of View's. The wheel service shares the wheel out
+/// before any panel draws, so when it is, the wheel is taken here and the canvas reads its share as Scroll for this frame:
+/// a fitted picture does not scroll, and a zoomed one keeps its zoom.
+fn program_aim(app: &FilmcraftApp, ui: &egui::Ui, pic: Option<egui::Rect>, frame: (u32, u32)) -> crate::panels::reframe_aim::AimFrame {
+    let Some(pic) = pic else { return crate::panels::reframe_aim::AimFrame::none() };
+    let aim = crate::panels::reframe_aim::aim_frame(app, ui, pic, frame);
+    if aim.taken_wheel() {
+        crate::panels::reframe_aim::take_wheel(ui.ctx());
+    }
+    aim
+}
+
 fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePass<'_>) {
     let PicturePass { area, which, mv, frame, texture, reference, cinema, name } = picture;
     use craft::behavior::{
@@ -245,20 +258,12 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     options.layers = false;
     options.selection = false;
     let targets = SnapTargets::new().with_document(&options, doc, guides.iter().map(|g| (g.along, g.position)), None);
-    // DSPV: the 360 Reframe aim overlay decides once per frame where its view window is and whether a plain wheel over
-    // it is Field of View's. The wheel service shares the wheel out before any panel draws, so when it is, the canvas
-    // reads its share as Scroll for this frame: a fitted picture does not scroll, and a zoomed one keeps its zoom.
     let aiming = which == Which::Program && !reference && !cinema && app.ui.eyedropper.is_none();
-    let aim = if aiming {
+    let pic = || {
         let view = held.view();
-        let pic = egui::Rect::from_two_pos(view.to_screen(Point::new(doc.x0, doc.y0)), view.to_screen(Point::new(doc.x1, doc.y1)));
-        crate::panels::reframe_aim::aim_frame(app, ui, pic, frame)
-    } else {
-        crate::panels::reframe_aim::AimFrame::none()
+        egui::Rect::from_two_pos(view.to_screen(Point::new(doc.x0, doc.y0)), view.to_screen(Point::new(doc.x1, doc.y1)))
     };
-    if aim.taken_wheel() {
-        crate::panels::reframe_aim::take_wheel(&ctx);
-    }
+    let aim = program_aim(app, ui, aiming.then(pic), frame);
     let mut navigation = NavigationOptions::default();
     navigation.wheel = if aim.taken_wheel() { WheelScheme::Scroll } else { WheelScheme::Zoom };
     let mut zero = Point::ZERO;
