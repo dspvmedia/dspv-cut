@@ -6,7 +6,7 @@
 //! (the keyframes).
 
 use craft::timeline::ValueKey;
-use filmcraft_project::{Param, TrackItem};
+use filmcraft_project::{EffectInstance, Param, TrackItem};
 use filmcraft_time::Tick;
 
 use super::mixer::{FADER_RANGE, FADER_SCALE};
@@ -16,22 +16,37 @@ fn level(it: &TrackItem) -> Option<&Param> {
     it.effect("volume")?.param("level")
 }
 
-/// The level (dB) the clip plays at timeline time `t`.
-fn level_at(it: &TrackItem, t: Tick) -> f64 {
-    level(it).map_or(0.0, |p| p.f64_at(it.source_time_at(t)))
+/// The clip's Volume, unless it is off or bypassed.
+fn playing_volume(it: &TrackItem) -> Option<&EffectInstance> {
+    it.effect("volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false))
 }
 
 /// The clip's Volume as a gain at timeline time `t`, for its waveform (1 when Volume is off or
 /// bypassed, as the mixer plays it).
 pub fn gain_at(it: &TrackItem, t: Tick) -> f32 {
-    match it.effect("volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false)) {
+    match playing_volume(it) {
         Some(e) => filmcraft_render::audio::db_to_gain(e.f64_at("level", it.source_time_at(t))),
         None => 1.0,
     }
 }
 
+/// Evaluate unanimated gain once per visible waveform. For animated
+/// volume, preserve source-time mapping, interpolation and bypass rules, with
+/// one clock for all its pixels (a remapped clip's speed curve is costly to build).
+pub(super) fn waveform_gain(it: &TrackItem) -> impl Fn(Tick) -> f32 + '_ {
+    let constant = level(it).is_none_or(|p| p.keyframes.is_empty()).then(|| gain_at(it, it.start));
+    let animated = playing_volume(it).filter(|_| constant.is_none()).map(|e| (e, it.source_clock()));
+    move |t| match &animated {
+        Some((e, clock)) => filmcraft_render::audio::db_to_gain(e.f64_at("level", clock.at(t))),
+        None => constant.unwrap_or(1.0),
+    }
+}
+
 /// Timeline time of media time `m`, the inverse of [`TrackItem::moving_source_time_at`].
 fn timeline_time(it: &TrackItem, m: Tick) -> Tick {
+    if it.is_remapped() {
+        return it.timeline_time_of(m);
+    }
     let rel = if it.reverse { it.source_out().0.saturating_sub(1).saturating_sub(m.0) } else { m.0.saturating_sub(it.source_in.0) };
     Tick(it.start.0.saturating_add((rel as f64 / it.speed.abs().max(1e-6)).round() as i64))
 }
@@ -57,13 +72,14 @@ fn shown_keys(it: &TrackItem) -> impl Iterator<Item = (Tick, &filmcraft_project:
 /// keyframes otherwise. The keys sit at the timeline times their media times play at; keys trimmed off the clip are
 /// not shown. `None` for a clip without a Volume effect.
 pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
-    level(it)?;
+    let param = level(it)?;
     let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
     let keys: Vec<ValueKey> = shown_keys(it).map(|(t, k)| ValueKey::new(t, position(k.value.as_f64().unwrap_or(0.0)))).collect();
     // a level that is not animated has no keys: the clip's two ends make its flat line
     let mut anchors = vec![it.start, end];
     anchors.extend(keys.iter().map(|k| k.at));
-    let points = sampled(anchors, |t| position(level_at(it, t)));
+    let clock = it.source_clock();
+    let points = sampled(anchors, |t| position(param.f64_at(clock.at(t))));
     Some(LineData { points, keys, name: None, key: format!("timeline.clip.{}.volume", it.id.0) })
 }
 
@@ -102,6 +118,7 @@ mod tests {
             time_interpolation: Default::default(),
             maintain_pitch: false,
             hold_filters: false,
+            follows_remap: false,
             field_options: None,
             source_channels: Vec::new(),
             audio_stream: 0,
