@@ -588,7 +588,7 @@ pub(crate) fn item_layer_ex(
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
         let m =
             Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
-        if (lw, lh) == (w, h) && identity_placement(&m) && media_interpolation(item, t, &src, seq.settings.frame_rate).is_none() {
+        if (lw, lh) == (w, h) && identity_placement(&m) && frame_mix(item, t, &src, seq.settings.frame_rate).is_none() {
             let cs = colorman::source_space(project, item.item, &frame);
             if !colorman::needs_management(&seq.settings.color, cs, &frame) {
                 let (op, bl) = opacity_blend(item, mt);
@@ -709,14 +709,35 @@ fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf:
     let pipe = &seq.settings.color;
     let cc = colorman::clip_color(project, item, frame, pipe, effects);
     let img = colorman::decode_clip(project, item.item, frame, n, pipe, cc);
-    let img = match media_interpolation(item, t, src, seq.settings.frame_rate) {
-        Some((next_time, wgt)) => match src.video_frame(FrameRequest { time: next_time, scale: want }) {
-            Ok(f2) if f2.width == frame.width && f2.height == frame.height => {
-                let b = colorman::decode_clip(project, item.item, &f2, n, pipe, cc);
-                if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow { flow::interpolate(&img, &b, wgt) } else { img.lerp(&b, wgt) }
-            }
-            _ => img,
+    // another frame of the clip, as large as this one, in linear light
+    let decode = |time: Tick| {
+        let f = src.video_frame(FrameRequest { time, scale: want }).ok()?;
+        (f.width == frame.width && f.height == frame.height).then(|| colorman::decode_clip(project, item.item, &f, n, pipe, cc))
+    };
+    let img = match frame_mix(item, t, src, seq.settings.frame_rate) {
+        Some(FrameMix::Between(next, wgt)) => match decode(next) {
+            Some(b) if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow => flow::interpolate(&img, &b, wgt),
+            Some(b) => img.lerp(&b, wgt),
+            None => img,
         },
+        // a running mean: every step weighs the new frame against all before it, so a frame that
+        // can't be read leaves the others' mean
+        Some(FrameMix::Blur(frames)) => {
+            let (mut total, mut mean) = (0.0, img);
+            for (i, (time, w)) in frames.into_iter().enumerate() {
+                if filmcraft_media::cancel::cancelled() {
+                    break;
+                }
+                // the first is the frame the clip shows, decoded already
+                if i == 0 {
+                    total = w;
+                } else if let Some(next) = decode(time) {
+                    total += w;
+                    mean = mean.lerp(&next, w / total);
+                }
+            }
+            mean
+        }
         None => img,
     };
     (img, cc.deferred_tone_peak_nits)
@@ -825,6 +846,67 @@ pub fn interpolation_blend(item: &TrackItem, t: Tick, src_rate: filmcraft_time::
     Some((next, frac.clamp(0.0, 1.0) as f32))
 }
 
+/// Most source frames one picture's Motion Blur decodes: past it, evenly spaced ones stand for all.
+pub const MAX_BLUR_FRAMES: usize = 16;
+
+/// Time Remapping's Motion Blur: the source frames the picture at timeline `t` averages, each with
+/// its weight (they add up to 1), first the one the clip shows there. None where the picture is that
+/// frame alone.
+///
+/// A frame rendered at a clip's speed stays open for `angle` / 360 of the media it moves through.
+/// Footage carries the blur of its own exposure, so nothing is added until that passes one source
+/// frame. At 180 degrees that is above 200 % for footage at the sequence's rate and above 100 % for
+/// footage at twice its rate, which a wider shutter blurs at normal speed too. From there the last
+/// frame comes in by the part of it that is covered, so the blur grows evenly along a ramp.
+pub fn motion_blur(item: &TrackItem, t: Tick, src_rate: filmcraft_time::FrameRate, seq_rate: filmcraft_time::FrameRate) -> Option<Vec<(Tick, f32)>> {
+    let angle = item.motion_blur_angle();
+    let frame = src_rate.frame_duration().0;
+    if angle <= 0.0 || item.frame_hold.is_some() || frame <= 0 {
+        return None;
+    }
+    let clock = item.source_clock();
+    let from = clock.moving_at(t);
+    let moved = (clock.moving_at(t + seq_rate.frame_duration()) - from).0.unsigned_abs() as f64 / frame as f64;
+    let open = moved * angle / 360.0;
+    if !open.is_finite() || open <= 1.0 + 1e-6 {
+        return None;
+    }
+    let first = src_rate.frame_at(from);
+    // media trimmed off the clip never shows
+    let shown = src_rate.frame_at(item.source_in)..=src_rate.frame_at((item.source_out() - Tick(1)).max(item.source_in));
+    let count = open.ceil() as i64;
+    let most = MAX_BLUR_FRAMES as i64;
+    let steps: Vec<(i64, f64)> = if count <= most {
+        (0..count).map(|k| (k, (open - k as f64).min(1.0))).collect()
+    } else {
+        (0..most).map(|j| (((j as f64 + 0.5) * open / most as f64) as i64, 1.0)).collect()
+    };
+    let frames: Vec<(i64, f64)> =
+        steps.into_iter().map(|(k, w)| (if item.reverse { first - k } else { first + k }, w)).filter(|(f, _)| shown.contains(f)).collect();
+    let total: f64 = frames.iter().map(|(_, w)| w).sum();
+    (frames.len() > 1).then(|| frames.into_iter().map(|(f, w)| (src_rate.tick_of(f), (w / total) as f32)).collect())
+}
+
+/// How the picture of a media clip is made of more than the one source frame it shows.
+pub(crate) enum FrameMix {
+    /// Frame Blending or Optical Flow: the later frame and its weight ([`interpolation_blend`]).
+    Between(Tick, f32),
+    /// [`motion_blur`]: every frame and its weight.
+    Blur(Vec<(Tick, f32)>),
+}
+
+/// The [`FrameMix`] of a clip showing `src` at timeline `t`; None when its one frame is the picture.
+/// Motion Blur, where it acts, takes the place of an in-between frame.
+pub(crate) fn frame_mix(item: &TrackItem, t: Tick, src: &SharedSource, seq_rate: filmcraft_time::FrameRate) -> Option<FrameMix> {
+    if src.info().kind == filmcraft_media::MediaKind::Still {
+        return None;
+    }
+    if let Some(frames) = motion_blur(item, t, src.info().frame_rate(), seq_rate) {
+        return Some(FrameMix::Blur(frames));
+    }
+    media_interpolation(item, t, src, seq_rate).map(|(time, w)| FrameMix::Between(time, w))
+}
+
 /// [`interpolation_blend`] for a clip showing `src`. A still image has one picture (it reports
 /// 29.97 fps whatever the sequence), so it never needs an in-between frame.
 pub(crate) fn media_interpolation(item: &TrackItem, t: Tick, src: &SharedSource, seq_rate: filmcraft_time::FrameRate) -> Option<(Tick, f32)> {
@@ -904,3 +986,7 @@ mod region_tests;
 #[cfg(test)]
 #[path = "par_tests.rs"]
 mod par_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod ramp_blur_tests;

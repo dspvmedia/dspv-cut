@@ -611,15 +611,15 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
         // HDR, wide-gamut and log media on a Rec. 709 sequence is converted on the GPU too (#965);
         // other pipelines are converted on the CPU (below), and so are blended in-between frames
-        // (Frame Blending / Optical Flow on speed-changed or rate-conformed clips). DSPV: a clip's Scene
+        // (Frame Blending / Optical Flow on speed-changed or rate-conformed clips) and Motion Blur. DSPV: a clip's Scene
         // Grade can ask for another source colour space and the tone map left to the effect
         // (`colorman::clip_color`, the same decision as the CPU renderer's).
         let pipe = &seq.settings.color;
         let cc = crate::colorman::clip_color(project, item, &frame, pipe, opts.effects);
         let cs = cc.space;
         let input = if crate::colorman::needs_management(pipe, cs, &frame) { crate::colorman::gpu_input(project, item.item, pipe, cc, &frame) } else { None };
-        let plain = (input.is_some() || !crate::colorman::needs_management(pipe, cs, &frame))
-            && crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_none();
+        let plain =
+            (input.is_some() || !crate::colorman::needs_management(pipe, cs, &frame)) && crate::frame_mix(item, t, &src, seq.settings.frame_rate).is_none();
         if plain && !chain.is_empty() {
             // GPU effect stage: the working image the CPU would decode (`base_layer`), the
             // effects evaluated for it, placed as `item_layer` places it

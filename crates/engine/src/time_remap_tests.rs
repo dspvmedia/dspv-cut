@@ -1609,3 +1609,42 @@ fn a_speed_key_dragged_onto_a_snapping_edge_gets_there() {
     let speed = it.timeline_time_of(keys_of(&it, "time_remap", "speed").1[1]);
     assert!((speed - it.start).0 < frame.0 / 100, "stopped {} ticks before the edge", (speed - it.start).0);
 }
+
+/// Motion Blur is only the picture's: setting it leaves the clip's timing, its keyframes and a
+/// linked sound where they were, on a clip saved before it existed too. It takes no keyframes.
+#[test]
+fn motion_blur_moves_nothing_in_time() {
+    for (keys, audio) in [(false, false), (true, false), (true, true)] {
+        for saved_before in [false, true] {
+            let mut s = Session::default();
+            let (v, a) = one_clip(&mut s);
+            if keys {
+                ramp(&mut s, v, &[(100.0, S), (300.0, 2 * S)], Interpolation::Bezier);
+            }
+            if audio {
+                remap_audio(&mut s, v, true);
+            }
+            if saved_before {
+                s.edit("strip", |p, st| {
+                    let it = p.sequence_mut(st.active_sequence.unwrap()).unwrap().find_item_mut(v).unwrap().1;
+                    it.effect_mut("time_remap").unwrap().params.remove("motion_blur");
+                    Ok(())
+                })
+                .unwrap();
+            }
+            let (picture, sound) = (clip(&s, v), clip(&s, a));
+            assert_eq!(picture.motion_blur_angle(), 0.0, "off unless turned on");
+            s.execute("effects.setParam", json!({"clip": v.0, "effect": "time_remap", "param": "motion_blur", "value": 180.0})).unwrap();
+            let blurred = clip(&s, v);
+            assert_eq!(blurred.motion_blur_angle(), 180.0);
+            let timing = |i: &TrackItem| (i.start, i.duration, i.source_in, i.speed, i.time_map());
+            assert_eq!(timing(&blurred), timing(&picture), "keys {keys}, audio {audio}, saved before {saved_before}");
+            assert_eq!(timing(&clip(&s, a)), timing(&sound), "keys {keys}, audio {audio}, saved before {saved_before}");
+            let keyed = json!({"clip": v.0, "effect": "time_remap", "param": "motion_blur", "value": 90.0, "keyframe": true, "time": S});
+            s.execute("effects.setParam", keyed).ok();
+            assert!(!clip(&s, v).effect("time_remap").unwrap().param("motion_blur").unwrap().is_animated());
+            save_and_reopen(&mut s, "blur");
+            assert!(clip(&s, v).motion_blur_angle() > 0.0);
+        }
+    }
+}

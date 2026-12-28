@@ -242,6 +242,11 @@ impl TrackItem {
     pub fn remaps_audio(&self) -> bool {
         self.effect("time_remap").and_then(|e| e.param("audio")).and_then(|p| p.value.as_bool()).unwrap_or(false)
     }
+    /// The shutter angle (0 to 360 degrees, 0 off) of the clip's Time Remapping Motion Blur.
+    pub fn motion_blur_angle(&self) -> f64 {
+        let angle = self.effect("time_remap").filter(|e| e.enabled).and_then(|e| e.param("motion_blur")).and_then(|p| p.value.as_f64());
+        angle.filter(|a| a.is_finite()).map_or(0.0, |a| a.clamp(0.0, 360.0))
+    }
     /// The media time reached by playing `d` of this clip's timeline (backwards when negative) from
     /// media time `m`, at the clip's speed or along its Time Remapping curve.
     pub fn media_after(&self, m: Tick, d: Tick) -> Tick {

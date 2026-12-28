@@ -183,7 +183,7 @@ fn an_older_clip_shows_remap_audio_and_the_sounds_copy_stays_hidden() {
     let seq = d.harness.state().session.active_sequence().unwrap();
     let sounds = seq.audio_tracks.iter().flat_map(|t| &t.items).filter(|i| i.is_remapped()).count();
     assert_eq!(sounds, 1, "the linked sound follows");
-    d.ok("ui.key", json!({"key": "A", "ctrl": true}));
+    d.ok("ui.key", json!({"key": "A", "command": true}));
     d.frames(2);
     assert!(!d.app().ui.keyframe_selection.is_empty(), "Select All selects the picture's keyframes");
     assert!(d.app().ui.keyframe_selection.iter().all(|k| k.clip == clip.id), "Select All leaves the sound's copy alone");
@@ -239,7 +239,7 @@ fn a_relinked_sound_shows_a_curve_of_its_own() {
     d.frames(3);
     d.reveal(VALUE);
     assert!(d.element_rect(GROUP).is_some(), "the sound's own curve is shown");
-    d.ok("ui.key", json!({"key": "A", "ctrl": true}));
+    d.ok("ui.key", json!({"key": "A", "command": true}));
     d.frames(2);
     assert!(d.app().ui.keyframe_selection.iter().any(|k| k.clip == sound), "and Select All selects its keyframes");
 }

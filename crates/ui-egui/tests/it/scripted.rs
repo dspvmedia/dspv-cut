@@ -83,6 +83,7 @@ fn apply_effect_appears_in_effect_controls() {
     assert!(fx.iter().any(|e| e == "gaussian_blur"), "{fx:?}");
     d.ok("ui.panel.show", json!({"panel": "Effect Controls"}));
     d.frames(3);
+    d.reveal("effectControls.effect.gaussian_blur");
     let ids = d.element_ids("effectControls.effect.");
     assert!(ids.iter().any(|i| i == "effectControls.effect.gaussian_blur"), "{ids:?}");
     d.ok("ui.menu.invoke", json!({"id": "edit.undo"}));
@@ -108,6 +109,7 @@ fn spanish_search_finds_effects_and_presets_with_stable_automation_ids() {
     d.exec("effects.apply", json!({"effect": "gaussian_blur"}));
     d.ok("ui.panel.show", json!({"panel": "Effect Controls"}));
     d.frames(3);
+    d.reveal("effectControls.effect.gaussian_blur");
     assert!(d.element_ids("effectControls.effect.").contains(&"effectControls.effect.gaussian_blur".to_string()));
     d.ok("ui.menu.invoke", json!({"id": "app.language.english"}));
 }

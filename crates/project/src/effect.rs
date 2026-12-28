@@ -296,7 +296,13 @@ fn build_effects() -> Vec<EffectDef> {
             name: "Time Remapping",
             kind: EffectKind::Video,
             category: &[],
-            params: vec![fs("speed", "Speed", 100.0, (-10000.0, 10000.0), (0.0, 200.0), "%", 2), b("audio", "Remap Audio", false)],
+            params: vec![
+                fs("speed", "Speed", 100.0, (-10000.0, 10000.0), (0.0, 200.0), "%", 2),
+                b("audio", "Remap Audio", false),
+                // DSPV: how far the shutter opens (0 off). Fixed over the clip: the ramp itself makes the
+                // fast part blur more ([`crate::TrackItem::motion_blur_angle`]).
+                ParamDef { animatable: false, ..fs("motion_blur", "Motion Blur", 0.0, (0.0, 360.0), (0.0, 360.0), "°", 0) },
+            ],
             intrinsic: true,
             accelerated: true,
             float32: true,
