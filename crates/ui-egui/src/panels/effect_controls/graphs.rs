@@ -26,12 +26,13 @@ fn setter(clip: ClipId, idx: usize, pd: &ParamDef, mask: Option<usize>, time: Ti
     params
 }
 
-/// The velocity between each two samples `secs` apart (in media order): a scalar's slope, or a point's speed. A
+/// The velocity between each two samples, `secs` of media apart (in media order): a scalar's slope, or a point's speed. A
 /// reversed clip plays the samples backwards, so a scalar's slope flips sign on the timeline; a speed has no direction.
-fn velocities(vals: &[Vec<f64>], secs: f64, reverse: bool) -> Vec<f64> {
+fn velocities(vals: &[Vec<f64>], secs: &[f64], reverse: bool) -> Vec<f64> {
     let direction = if reverse { -1.0 } else { 1.0 };
     vals.windows(2)
-        .map(|w| {
+        .zip(secs)
+        .map(|(w, secs)| {
             let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return f64::NAN };
             let d: Vec<f64> = a.iter().zip(b).map(|(a, b)| (b - a) / secs).collect();
             match d.as_slice() {
@@ -55,10 +56,30 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     let n = (ui.available_width() / 2.0).max(8.0) as usize;
     let duration = it.duration.0.max(1) as f64;
     let rate = it.speed.abs().max(1e-6);
-    let media = |f: f64| it.source_in + Tick((f * duration * rate) as i64);
+    // A fraction of the clip's duration, in media order: a remapped clip's media runs along its speed curve, built once
+    // for the whole graph.
+    let map = it.time_map();
+    let media = |f: f64| match &map {
+        Some(map) => map.advance(it.source_in, Tick((f * duration) as i64)),
+        None => it.source_in + Tick((f * duration * rate) as i64),
+    };
+    let time = |f: f64| match &map {
+        Some(_) => {
+            let played = if it.reverse { 1.0 - f } else { f };
+            it.start + Tick((played * duration) as i64)
+        }
+        None => timeline_time_of(it, media(f)),
+    };
     let vals: Vec<Vec<f64>> = (0..=n).map(|i| components(&param.value_at(media(i as f64 / n as f64)))).collect();
-    let secs = (duration * rate / TICKS_PER_SECOND as f64 / n as f64).max(1e-9);
-    let velocity = velocities(&vals, secs, it.reverse);
+    // the media each step covers: the same all along at a constant speed, but not along a ramp
+    let secs: Vec<f64> = (0..n)
+        .map(|i| {
+            let (a, b) = (i as f64 / n as f64, (i + 1) as f64 / n as f64);
+            let ticks = if map.is_some() { (media(b) - media(a)).0 as f64 } else { duration * rate / n as f64 };
+            (ticks / TICKS_PER_SECOND as f64).max(1e-9)
+        })
+        .collect();
+    let velocity = velocities(&vals, &secs, it.reverse);
     let vmax = velocity.iter().filter(|v| v.is_finite()).fold(1e-6_f64, |a, v| a.max(v.abs())) * 1.15;
     let mut range = app.ui.graph_ranges.get(&range_key).copied().unwrap_or_default();
     range.mode = if speed { GraphMode::Speed } else { GraphMode::Value };
@@ -86,12 +107,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     let mut curves = Vec::new();
     for dimension in 0..if speed { 1 } else { count } {
         let samples = if speed {
-            velocity.iter().enumerate().filter(|(_, v)| v.is_finite()).map(|(i, v)| (timeline_time_of(it, media((i as f64 + 0.5) / n as f64)), *v)).collect()
+            velocity.iter().enumerate().filter(|(_, v)| v.is_finite()).map(|(i, v)| (time((i as f64 + 0.5) / n as f64), *v)).collect()
         } else {
-            vals.iter()
-                .enumerate()
-                .filter_map(|(i, v)| v.get(dimension).filter(|v| v.is_finite()).map(|v| (timeline_time_of(it, media(i as f64 / n as f64)), *v)))
-                .collect()
+            vals.iter().enumerate().filter_map(|(i, v)| v.get(dimension).filter(|v| v.is_finite()).map(|v| (time(i as f64 / n as f64), *v))).collect()
         };
         let graph_keys = if speed {
             Vec::new()
@@ -281,9 +299,9 @@ mod tests {
     #[test]
     fn a_reversed_clip_flips_a_scalars_velocity_and_keeps_a_speed() {
         let rising = vec![vec![0.0], vec![10.0]];
-        assert_eq!(velocities(&rising, 1.0, false), vec![10.0]);
-        assert_eq!(velocities(&rising, 1.0, true), vec![-10.0], "played backwards, the value falls");
+        assert_eq!(velocities(&rising, &[1.0], false), vec![10.0]);
+        assert_eq!(velocities(&rising, &[1.0], true), vec![-10.0], "played backwards, the value falls");
         let point = vec![vec![0.0, 0.0], vec![3.0, 4.0]];
-        assert_eq!(velocities(&point, 1.0, true), vec![5.0], "a point's speed stays positive");
+        assert_eq!(velocities(&point, &[1.0], true), vec![5.0], "a point's speed stays positive");
     }
 }
