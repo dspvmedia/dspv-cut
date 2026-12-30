@@ -544,16 +544,16 @@ impl MediaSource for SlateSource {
         let v = self.info.video.as_ref().ok_or(MediaError::NoStream("video"))?;
         let s = req.scale.clamp(1.0 / 64.0, 1.0);
         let (w, h) = (((v.width as f32 * s).round() as u32).max(2), ((v.height as f32 * s).round() as u32).max(2));
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(f) = last.as_ref()
-            && f.width == w
-            && f.height == h
-        {
-            return Ok(Arc::new((**f).clone().with_pts(req.time)));
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(f) = last.filter(|f| f.width == w && f.height == h) {
+            return Ok(Arc::new((*f).clone().with_pts(req.time)));
         }
+        // Drawn without the lock: drawing uses rayon, and a worker waiting for its part of it can
+        // start another frame that asks for this slate, so it would wait for itself. Frames that
+        // miss together each draw the card.
         let px = filmcraft_render::offline::slate_rgba8(w as usize, h as usize, &self.name, self.reason);
         let f = Arc::new(VideoFrame::rgba8(w, h, px));
-        *last = Some(f.clone());
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(f.clone());
         Ok(Arc::new((*f).clone().with_pts(req.time)))
     }
     fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
@@ -948,6 +948,58 @@ mod tests {
         // linking the item to another file forgets the reason
         pool.insert_file(item, "/media/cam/b.mov", src.clone());
         assert!(pool.offline_status(item).is_none());
+    }
+
+    /// Renders batches of frames of `src` (640x360) at once on a small rayon pool, as an export
+    /// does, and checks each shows `name`'s slate. Fails, instead of blocking the test run, if
+    /// they never finish.
+    fn slates_render_in_parallel(src: SharedSource, name: &'static str, reason: OfflineReason) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        // detached: left behind when the frames wait for each other for good
+        std::thread::spawn(move || {
+            // two sizes in turn, so the remembered card rarely fits and most frames draw one
+            let want = [(1.0, 640, 360), (0.5, 320, 180)].map(|(scale, w, h)| (scale, filmcraft_render::offline::slate_rgba8(w, h, name, reason)));
+            let workers = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+            for _ in 0..25 {
+                // spawned from outside the pool: the frames wait in its shared queue, where a worker
+                // waiting for its part of a card finds them
+                workers.in_place_scope(|s| {
+                    for (i, (scale, px)) in want.iter().cycle().take(16).enumerate() {
+                        let (src, tx) = (&src, tx.clone());
+                        s.spawn(move |_| {
+                            let f = src.video_frame(FrameRequest { time: filmcraft_time::Tick(i as i64 + 2), scale: *scale });
+                            let _ = tx.send(f.is_ok_and(|f| f.to_rgba8() == *px));
+                        });
+                    }
+                });
+            }
+        });
+        for n in 0..25 * 16 {
+            match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+                Ok(ok) => assert!(ok, "a frame did not show the slate"),
+                Err(e) => panic!("the frames wait for each other: none finished in 30 s after the first {n} ({e})"),
+            }
+        }
+    }
+
+    fn matte_info(w: u32, h: u32) -> MediaInfo {
+        GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, w, h, Default::default(), filmcraft_time::Tick(1000)).info().clone()
+    }
+
+    /// Drawing the slate uses rayon, so a worker waiting for its part of one frame's card can
+    /// start another frame of the same clip: it must not hold a lock that frame needs.
+    #[test]
+    fn offline_frames_rendered_in_parallel_finish() {
+        let src = SlateSource::new(matte_info(640, 360), "a.mov", OfflineReason::Missing);
+        slates_render_in_parallel(Arc::new(src), "a.mov", OfflineReason::Missing);
+    }
+
+    /// The same for the frames of an online file that its decoder does not support.
+    #[test]
+    fn unsupported_frames_rendered_in_parallel_finish() {
+        let (pool, item) = (MediaPool::default(), ItemId(1));
+        pool.insert_file(item, "/media/cam/a.mov", Arc::new(PartlyDecodable(matte_info(640, 360))));
+        slates_render_in_parallel(pool.cached(item).unwrap(), "a.mov", OfflineReason::Unreadable);
     }
 
     /// A source whose video decodes (`OK`) or fails as its mode says, switchable at run time.
