@@ -487,6 +487,31 @@ impl PoolProvider {
             })
             .collect()
     }
+
+    /// [`MediaPool::own_source`] for a caller that holds the lock on `own`. Opening can use rayon
+    /// (an MPEG-2 file decodes its first picture), and a render worker waiting for that would start
+    /// another frame, which asks for the same lock. So the file opens on a thread made for it, and
+    /// the caller waits on a channel: rayon's own waits (`install`, `in_place_scope`) take other work.
+    fn open_own(&self, media: ItemId) -> Option<SharedSource> {
+        let Ok(opener) = rayon::ThreadPoolBuilder::new().num_threads(1).thread_name(|_| "media-open".into()).build() else {
+            // no thread to be had (the browser): open it here
+            return self.pool.own_source(&self.project, media, &*self.services);
+        };
+        let (pool, project, services) = (self.pool.clone(), self.project.clone(), self.services.clone());
+        let hints = filmcraft_media::cancel::Context::current();
+        let (tx, rx) = std::sync::mpsc::channel();
+        opener.spawn(move || {
+            let open = || hints.run(|| pool.own_source(&project, media, &*services));
+            let src = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open));
+            let _ = tx.send((src, filmcraft_media::pending::take()));
+        });
+        let (src, pending) = rx.recv().ok()?;
+        if pending {
+            filmcraft_media::pending::mark();
+        }
+        // a panic ends the frame that asked, as it would without the other thread
+        src.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
 }
 
 impl filmcraft_render::SourceProvider for PoolProvider {
@@ -497,12 +522,12 @@ impl filmcraft_render::SourceProvider for PoolProvider {
         if let Some(own) = &self.own
             && let Some((media, _, _)) = self.project.resolve_media(item)
         {
-            // opened under the lock: the job's threads open each file once
+            // opened under the lock: the job's threads open each file once (see `open_own`)
             let mut own = own.lock().unwrap_or_else(PoisonError::into_inner);
             let src = match own.get(&media) {
                 Some(src) => src.clone(),
                 None => {
-                    let src = self.pool.own_source(&self.project, media, &*self.services);
+                    let src = self.open_own(media);
                     // the host is still fetching the file's bytes (the browser): try again next time
                     if src.is_some() || !filmcraft_media::pending::is_set() {
                         own.insert(media, src.clone());
@@ -544,16 +569,16 @@ impl MediaSource for SlateSource {
         let v = self.info.video.as_ref().ok_or(MediaError::NoStream("video"))?;
         let s = req.scale.clamp(1.0 / 64.0, 1.0);
         let (w, h) = (((v.width as f32 * s).round() as u32).max(2), ((v.height as f32 * s).round() as u32).max(2));
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(f) = last.as_ref()
-            && f.width == w
-            && f.height == h
-        {
-            return Ok(Arc::new((**f).clone().with_pts(req.time)));
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(f) = last.filter(|f| f.width == w && f.height == h) {
+            return Ok(Arc::new((*f).clone().with_pts(req.time)));
         }
+        // Drawn without the lock: drawing uses rayon, and a worker waiting for its part of it can
+        // start another frame that asks for this slate, so it would wait for itself. Frames that
+        // miss together each draw the card.
         let px = filmcraft_render::offline::slate_rgba8(w as usize, h as usize, &self.name, self.reason);
         let f = Arc::new(VideoFrame::rgba8(w, h, px));
-        *last = Some(f.clone());
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(f.clone());
         Ok(Arc::new((*f).clone().with_pts(req.time)))
     }
     fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
@@ -948,6 +973,161 @@ mod tests {
         // linking the item to another file forgets the reason
         pool.insert_file(item, "/media/cam/b.mov", src.clone());
         assert!(pool.offline_status(item).is_none());
+    }
+
+    /// Renders batches of frames of `src` (640x360) at once on a small rayon pool, as an export
+    /// does, and checks each shows `name`'s slate. Fails, instead of blocking the test run, if
+    /// they never finish.
+    fn slates_render_in_parallel(src: SharedSource, name: &'static str, reason: OfflineReason) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        // detached: left behind when the frames wait for each other for good
+        std::thread::spawn(move || {
+            // two sizes in turn, so the remembered card rarely fits and most frames draw one
+            let want = [(1.0, 640, 360), (0.5, 320, 180)].map(|(scale, w, h)| (scale, filmcraft_render::offline::slate_rgba8(w, h, name, reason)));
+            let workers = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+            for _ in 0..25 {
+                // spawned from outside the pool: the frames wait in its shared queue, where a worker
+                // waiting for its part of a card finds them
+                workers.in_place_scope(|s| {
+                    for (i, (scale, px)) in want.iter().cycle().take(16).enumerate() {
+                        let (src, tx) = (&src, tx.clone());
+                        s.spawn(move |_| {
+                            let f = src.video_frame(FrameRequest { time: filmcraft_time::Tick(i as i64 + 2), scale: *scale });
+                            let _ = tx.send(f.is_ok_and(|f| f.to_rgba8() == *px));
+                        });
+                    }
+                });
+            }
+        });
+        for n in 0..25 * 16 {
+            match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+                Ok(ok) => assert!(ok, "a frame did not show the slate"),
+                Err(e) => panic!("the frames wait for each other: none finished in 30 s after the first {n} ({e})"),
+            }
+        }
+    }
+
+    fn matte_info(w: u32, h: u32) -> MediaInfo {
+        GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, w, h, Default::default(), filmcraft_time::Tick(1000)).info().clone()
+    }
+
+    /// Drawing the slate uses rayon, so a worker waiting for its part of one frame's card can
+    /// start another frame of the same clip: it must not hold a lock that frame needs.
+    #[test]
+    fn offline_frames_rendered_in_parallel_finish() {
+        let src = SlateSource::new(matte_info(640, 360), "a.mov", OfflineReason::Missing);
+        slates_render_in_parallel(Arc::new(src), "a.mov", OfflineReason::Missing);
+    }
+
+    /// The same for the frames of an online file that its decoder does not support.
+    #[test]
+    fn unsupported_frames_rendered_in_parallel_finish() {
+        let (pool, item) = (MediaPool::default(), ItemId(1));
+        pool.insert_file(item, "/media/cam/a.mov", Arc::new(PartlyDecodable(matte_info(640, 360))));
+        slates_render_in_parallel(pool.cached(item).unwrap(), "a.mov", OfflineReason::Unreadable);
+    }
+
+    /// A host whose reader breaks.
+    struct Panics;
+    impl Services for Panics {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            std::fs::read(path)
+        }
+        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+            panic!("the reader broke")
+        }
+    }
+
+    /// A panic while a job opens its copy reaches the frame that asked, rather than passing for a
+    /// file the job shares with the monitors.
+    #[test]
+    fn a_panic_while_opening_a_jobs_copy_reaches_the_job() {
+        use filmcraft_render::SourceProvider;
+        let movie = crate::media_test_util::tmp_dir("own-sources-panic").join("a.mp4");
+        crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+        let (s, items, _) = crate::media_test_util::session_with(&[&movie]);
+        assert!(s.media.full_res_source(&s.project, items[0], &*s.services).is_some());
+        let job = s.media.full_res_provider(s.project.clone(), Arc::new(Panics)).own_sources();
+        let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.source(items[0]).is_some()));
+        assert!(asked.is_err(), "the panic was swallowed: {asked:?}");
+    }
+
+    /// An MPEG-2 elementary stream of one gray 1920x1088 I picture (from storytold/filmcraft#7166).
+    fn gray_mpeg2() -> Vec<u8> {
+        fn unit(out: &mut Vec<u8>, code: u8, fields: impl IntoIterator<Item = (u32, u32)>) {
+            out.extend([0, 0, 1, code]);
+            let (mut byte, mut n) = (0u8, 0);
+            for (value, bits) in fields {
+                for i in (0..bits).rev() {
+                    byte = byte << 1 | (value >> i & 1) as u8;
+                    n += 1;
+                    if n == 8 {
+                        out.push(std::mem::take(&mut byte));
+                        n = 0;
+                    }
+                }
+            }
+            if n > 0 {
+                out.push(byte << (8 - n));
+            }
+        }
+        let mut out = Vec::new();
+        // sequence header and extension: 25 fps, progressive 4:2:0
+        unit(&mut out, 0xB3, [(1920, 12), (1088, 12), (1, 4), (3, 4), (10_000, 18), (1, 1), (100, 10), (0, 3)]);
+        unit(&mut out, 0xB5, [(1, 4), (0x44, 8), (1, 1), (1, 2), (0, 16), (1, 1), (0, 16)]);
+        // picture header (I) and coding extension (frame picture, frame prediction only)
+        unit(&mut out, 0, [(0, 10), (1, 3), (0xFFFF, 16), (0, 1)]);
+        unit(&mut out, 0xB5, [(8, 4), (0xFFFF, 16), (0, 2), (3, 2), (0, 1), (1, 1), (0, 5), (1, 1), (1, 1), (0, 1)]);
+        for row in 1..=68 {
+            // each macroblock: address +1, intra, four luma and two chroma blocks without coefficients
+            let blocks = [(0b11, 2), (0b10010, 5), (0b10010, 5), (0b10010, 5), (0b10010, 5), (0b0010, 4), (0b0010, 4)];
+            unit(&mut out, row, [(1, 5), (0, 1)].into_iter().chain((0..120).flat_map(|_| blocks)));
+        }
+        unit(&mut out, 0xB7, []);
+        out
+    }
+
+    /// Opening an MPEG-2 file decodes its first picture with rayon, so a worker waiting for that
+    /// while it opens a job's copy must not start another frame that asks for the same file.
+    #[test]
+    fn frames_that_open_an_mpeg2_file_in_parallel_finish() {
+        use filmcraft_render::SourceProvider;
+        let movie = crate::media_test_util::tmp_dir("own-sources-mpeg2").join("a.m2v");
+        std::fs::write(&movie, gray_mpeg2()).unwrap();
+        let (s, items, _) = crate::media_test_util::session_with(&[&movie]);
+        let item = items[0];
+        let monitor = s.media.full_res_source(&s.project, item, &*s.services).unwrap();
+        assert!(monitor.video_frame(FrameRequest { time: filmcraft_time::Tick::ZERO, scale: 1.0 }).is_ok(), "the picture decodes");
+        let (tx, rx) = std::sync::mpsc::channel();
+        // detached: left behind when the frames wait for each other for good
+        std::thread::spawn(move || {
+            let workers = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+            for _ in 0..25 {
+                // a new job each time, so its frames find the file not open yet
+                let job = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources();
+                let copies = Mutex::new(Vec::new());
+                workers.in_place_scope(|scope| {
+                    for _ in 0..16 {
+                        scope.spawn(|_| {
+                            let copy = job.source(item);
+                            copies.lock().unwrap().extend(copy);
+                        });
+                    }
+                });
+                let copies = copies.into_inner().unwrap();
+                let one = copies.len() == 16 && copies.iter().all(|c| Arc::ptr_eq(c, &copies[0]) && !Arc::ptr_eq(c, &monitor));
+                let _ = tx.send(one);
+            }
+        });
+        for n in 0..25 {
+            match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+                Ok(one) => assert!(one, "the job's frames do not share one copy of its own"),
+                Err(e) => panic!("the frames wait for each other: job {n} did not finish in 30 s ({e})"),
+            }
+        }
     }
 
     /// A source whose video decodes (`OK`) or fails as its mode says, switchable at run time.
